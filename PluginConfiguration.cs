@@ -229,6 +229,15 @@ public class PluginConfiguration : BasePluginConfiguration
     public bool CleanupWorkFiles { get; set; } = true;
 
     /// <summary>
+    /// Keep Comskip's per-frame data after each scan (off by default): the .csv
+    /// output_framearray writes, the logo file, the ini and Comskip's own .edl, in
+    /// &lt;data&gt;/comskip-segments/frames, one folder per recording, about 16 MB an hour.
+    /// Given the .csv, Comskip analyses the recording again without decoding it, so an ini
+    /// change can be tried on past recordings in seconds. See <see cref="Comskip.FrameData"/>.
+    /// </summary>
+    public bool KeepFrameData { get; set; }
+
+    /// <summary>
     /// Also copy the parsed .edl file next to the recording itself (same folder, same
     /// base filename), for other software pointed at the recordings folder that expects
     /// a sibling .edl (comchap/comcut-style tooling, some players/frontends). Independent

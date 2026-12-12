@@ -218,6 +218,24 @@ preferences — this plugin only supplies the segments.
   cut and no black. Recordings with their start trimmed or their program start
   marked are left alone. Setting: *Mark the minute a recording starts early* (on).
 
+### Comskip's frame data (optional)
+
+Settings → **Keep Comskip's frame data, to try ini changes on past recordings** (off by default).
+After each scan the plugin keeps what Comskip wrote about every frame (the `.csv` that
+`output_framearray` produces), its logo file, the ini it ran with and its own `.edl`, in
+`<data>/comskip-segments/frames/<recording>-<hash>/`: about 16 MB per hour of recording. A
+re-scan replaces the folder, and the folder goes once its recording does.
+
+Given the `.csv` instead of the video, Comskip analyses the recording again without decoding it:
+under a second for 43 minutes of 720p that took 54 s to scan, with the same breaks. Copy the
+folder's `comskip.ini`, change it, and run
+
+```
+comskip --ini=/path/to/changed.ini --output=/tmp/try <folder>/<recording>.csv
+```
+
+to see what a setting does to a recording's breaks before changing it for every scan.
+
 ### Manual re-detect / clearing a bad result
 
 The config page's "Manual re-detect" section (item ID + buttons) covers three cases for

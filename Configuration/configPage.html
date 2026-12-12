@@ -394,6 +394,12 @@
                     </label>
 
                     <label class="checkboxContainer">
+                        <input id="KeepFrameData" name="KeepFrameData" type="checkbox" is="emby-checkbox" />
+                        <span>Keep Comskip's frame data, to try ini changes on past recordings</span>
+                    </label>
+                    <div class="fieldDescription" style="margin-bottom:1em;">After each scan, keeps Comskip's per-frame data (<code>.csv</code>), its logo file, the ini and its <code>.edl</code> in <code>comskip-segments/frames</code> under Jellyfin's data folder, one folder per recording: about 16 MB an hour. Run Comskip on the <code>.csv</code> instead of the video and it analyses the recording again in seconds, without decoding it. A folder is deleted with its recording.</div>
+
+                    <label class="checkboxContainer">
                         <input id="PlaceEdlBesideRecording" name="PlaceEdlBesideRecording" type="checkbox" is="emby-checkbox" />
                         <span>Also place a copy of the .edl next to the recording</span>
                     </label>
@@ -594,6 +600,7 @@
                 page.querySelector("#SnapBreakEdgesSeconds").value = config.SnapBreakEdgesSeconds != null ? config.SnapBreakEdgesSeconds : 0.5;
                 page.querySelector("#BlackKeyframeEdges").value = ["learn", "always", "off"].indexOf(config.BlackKeyframeEdges) >= 0 ? config.BlackKeyframeEdges : "learn";
                 page.querySelector("#CleanupWorkFiles").checked = !!config.CleanupWorkFiles;
+                page.querySelector("#KeepFrameData").checked = !!config.KeepFrameData;
                 page.querySelector("#PlaceEdlBesideRecording").checked = !!config.PlaceEdlBesideRecording;
                 page.querySelector("#EnableRepeatAdCheck").checked = !!config.EnableRepeatAdCheck;
                 page.querySelector("#RepeatAdKeepDays").value = config.RepeatAdKeepDays || 30;
@@ -1022,6 +1029,7 @@
                         config.SnapBreakEdgesSeconds = isNaN(snapSeconds) ? 0.5 : Math.min(2, Math.max(0.1, snapSeconds));
                         config.BlackKeyframeEdges = page.querySelector("#BlackKeyframeEdges").value;
                         config.CleanupWorkFiles = page.querySelector("#CleanupWorkFiles").checked;
+                        config.KeepFrameData = page.querySelector("#KeepFrameData").checked;
                         config.PlaceEdlBesideRecording = page.querySelector("#PlaceEdlBesideRecording").checked;
                         config.EnableRepeatAdCheck = page.querySelector("#EnableRepeatAdCheck").checked;
                         config.RepeatAdKeepDays = parseInt(page.querySelector("#RepeatAdKeepDays").value, 10) || 30;

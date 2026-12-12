@@ -20,7 +20,8 @@ public enum ComskipOutcome
 
 /// <param name="Error">Why it failed, in a few words (the Queue tab shows it).</param>
 /// <param name="Pieces">Comskip's pieces (see <see cref="ComskipPieces"/>), when asked for and found.</param>
-public sealed record ComskipRunResult(ComskipOutcome Outcome, string? EdlPath, string Log, string? Error = null, IReadOnlyList<ComskipPiece>? Pieces = null);
+/// <param name="IniPath">The ini Comskip ran with (the configured one, or the copy made for finished files).</param>
+public sealed record ComskipRunResult(ComskipOutcome Outcome, string? EdlPath, string Log, string? Error = null, IReadOnlyList<ComskipPiece>? Pieces = null, string? IniPath = null);
 
 /// <summary>
 /// Launches the external Comskip binary as a child process.
@@ -46,7 +47,8 @@ public sealed class ComskipRunner
         CancellationToken cancellationToken,
         Action<int>? started = null,
         Func<TimeSpan>? activeTime = null,
-        bool wantPieces = false)
+        bool wantPieces = false,
+        bool keepFrames = false)
     {
         // Defensive: a stray leading/trailing space on a configured path makes it
         // non-rooted on Linux, so Comskip would write its output to a relative dir.
@@ -58,7 +60,7 @@ public sealed class ComskipRunner
         Directory.CreateDirectory(workDir);
         ClearOldOutput(workDir, mediaPath, _logger);
         var configuredIni = iniPath;
-        iniPath = FinishedFileIni(iniPath, workDir, _logger, wantPieces);
+        iniPath = FinishedFileIni(iniPath, workDir, _logger, wantPieces, keepFrames);
 
         var psi = new ProcessStartInfo
         {
@@ -163,7 +165,7 @@ public sealed class ComskipRunner
             }
         }
 
-        return new ComskipRunResult(ComskipOutcome.Ran, edlPath, log.ToString(), Pieces: pieces);
+        return new ComskipRunResult(ComskipOutcome.Ran, edlPath, log.ToString(), Pieces: pieces, IniPath: iniPath);
     }
 
     /// <summary>
@@ -205,12 +207,19 @@ public sealed class ComskipRunner
     /// 2026-11-01). Without it the .edl and .txt came out byte for byte the same, a minute sooner.
     /// Falls back to the configured ini if the copy can't be made.
     /// </summary>
-    internal static string FinishedFileIni(string iniPath, string workDir, ILogger logger, bool verbose = false)
+    internal static string FinishedFileIni(string iniPath, string workDir, ILogger logger, bool verbose = false, bool keepFrames = false)
     {
         try
         {
             var text = File.ReadAllText(iniPath);
             var finished = LiveTvSetting.IsMatch(text) ? LiveTvSetting.Replace(text, "live_tv=0") : text;
+            if (keepFrames)
+            {
+                // The per-frame .csv and the logo file, for FrameData to keep.
+                finished = WithSetting(finished, "output_framearray", "1");
+                finished = WithSetting(finished, "delete_logo_file", "0");
+            }
+
             if (verbose && !VerboseSetting.Matches(finished).Any(m => m.Groups[1].Value != "0"))
             {
                 // Comskip's piece list is only written to its log with verbose on.
@@ -224,7 +233,7 @@ public sealed class ComskipRunner
                 return iniPath; // nothing to change
             }
 
-            var target = Path.Combine(workDir, verbose ? "comskip-finished-files-pieces.ini" : "comskip-finished-files.ini");
+            var target = Path.Combine(workDir, "comskip-finished-files" + (verbose ? "-pieces" : string.Empty) + (keepFrames ? "-frames" : string.Empty) + ".ini");
             if (!File.Exists(target) || File.ReadAllText(target) != finished)
             {
                 File.WriteAllText(target, finished);
@@ -237,6 +246,18 @@ public sealed class ComskipRunner
             logger.LogWarning(ex, "Could not make a live_tv=0 copy of {Ini}; scanning with it as is (each scan waits about a minute at the end)", iniPath);
             return iniPath;
         }
+    }
+
+    /// <summary>
+    /// <paramref name="text"/> with every <c>key=N</c> setting of <paramref name="key"/> set to
+    /// <paramref name="value"/> (Comskip finds a key anywhere in the file, a comment included, so
+    /// each one is changed), or the setting added when there is none.
+    /// </summary>
+    private static string WithSetting(string text, string key, string value)
+    {
+        var setting = new System.Text.RegularExpressions.Regex(
+            @"(?<![A-Za-z_])" + key + @"\s*=\s*\d+", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        return setting.IsMatch(text) ? setting.Replace(text, key + "=" + value) : text.TrimEnd() + "\n" + key + "=" + value + "\n";
     }
 
     /// <summary>The <c>verbose</c> level asked for when the piece list is wanted (the table is written from level 1).</summary>

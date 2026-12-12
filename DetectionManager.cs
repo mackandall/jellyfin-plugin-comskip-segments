@@ -46,6 +46,7 @@ public sealed class DetectionManager : BackgroundService
     private readonly RepeatAds.RepeatAdService _repeats;
 
     private readonly ScanQueue _queue;
+    private readonly string _dataFolder;
     private readonly IReadOnlyList<QueueEntry> _restore;
 
     // Waiting (in _queue) or running (in _running): one of each item at a time.
@@ -96,6 +97,7 @@ public sealed class DetectionManager : BackgroundService
         IApplicationPaths applicationPaths)
     {
         _queue = new ScanQueue(logger, applicationPaths);
+        _dataFolder = PluginDataFolder.Get(applicationPaths, logger);
         _restore = _queue.LoadSaved();
         _queue.SaveAlso(SavedOutsideQueue);
         _programStart = programStart;
@@ -1357,7 +1359,8 @@ public sealed class DetectionManager : BackgroundService
                     job.ComskipActive.Start();
                 },
                 () => job.ComskipActive.Elapsed,
-                wantPieces: fingerprint is not null).ConfigureAwait(false);
+                wantPieces: fingerprint is not null,
+                keepFrames: cfg.KeepFrameData).ConfigureAwait(false);
             job.Resume(); // only if it was paused when Comskip ended (it can't, but never leave it marked so)
             job.Pid = null;
             job.ComskipActive.Stop();
@@ -1382,6 +1385,14 @@ public sealed class DetectionManager : BackgroundService
             _store.Save(itemId, new DetectionRecord(DetectionStatus.Failed, Array.Empty<CommercialBreak>(), DateTime.UtcNow, DetectionRecord.SourceComskip));
             return Done(job, "failed", 0, result.Error ?? "Comskip failed", false);
         }
+
+        // Comskip's own output, before anything below changes its .edl: kept for replaying.
+        if (ranComskip && cfg.KeepFrameData && result.IniPath is not null)
+        {
+            FrameData.Keep(_dataFolder, item.Path, result.EdlPath, result.IniPath, _logger);
+        }
+
+        FrameData.Sweep(_dataFolder, _logger);
 
         // Unpadded until the edges are where they belong: padding goes on last.
         IReadOnlyList<CommercialBreak> breaks = EdlParser.Parse(result.EdlPath, 0);
