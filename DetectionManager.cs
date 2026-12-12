@@ -1294,7 +1294,12 @@ public sealed class DetectionManager : BackgroundService
         // LiveScanCoordinator's 12-hour stale ceiling. Its result IS discarded in that
         // case: the live process tailed the ORIGINAL, pre-trim bytes, so its EDL's
         // offsets no longer line up with the file now sitting at this path.
-        var harvestedEdlPath = _liveScanCoordinator.TryHarvest(item.Path);
+        string? harvestedEdlPath;
+        using (await _liveScanCoordinator.LockPublishAsync().ConfigureAwait(false))
+        {
+            harvestedEdlPath = _liveScanCoordinator.TryHarvest(item.Path);
+        }
+
         if (audioTrimApplied && harvestedEdlPath is not null)
         {
             _logger.LogInformation("Discarding live-harvested EDL for {Path}: audio-trim shifted the timeline, forcing a fresh scan", item.Path);
@@ -1487,6 +1492,9 @@ public sealed class DetectionManager : BackgroundService
 
         _logger.LogInformation("{Status}: {Count} break(s) for {Path}", status, breaks.Count, item.Path);
 
+        // The final result is stored: the provider serves it from now on, not the live breaks.
+        _liveScanCoordinator.ForgetLiveBreaks(item.Path);
+
         if (cfg.PlaceEdlBesideRecording)
         {
             PlaceEdlBesideRecording(result.EdlPath, item.Path);
@@ -1677,7 +1685,7 @@ public sealed class DetectionManager : BackgroundService
             return;
         }
 
-        foreach (var ext in new[] { ".edl", ".txt", ".log", ".logo.txt", ".ffmeta" })
+        foreach (var ext in new[] { ".edl", ".txt", ".log", ".logo.txt", ".ffmeta", ".master.edl", ".master.tmp.edl", ".live.ini" })
         {
             try
             {

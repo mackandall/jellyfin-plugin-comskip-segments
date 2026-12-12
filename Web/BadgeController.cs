@@ -135,16 +135,9 @@ public sealed class BadgeController : ControllerBase
 
                     var scanning = _live.IsTracking(path);
                     int? minutes = null;
-                    if (scanning && _live.GetLiveEdl(path) is { } edl)
+                    if (scanning && await _live.GetLiveBreaksAsync(path, cancellationToken).ConfigureAwait(false) is { } found)
                     {
-                        try
-                        {
-                            minutes = Minutes(EdlParser.Parse(edl, 0), roundUp: false);
-                        }
-                        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
-                        {
-                            // Being rewritten by Comskip at this instant; show "scanning" without a count.
-                        }
+                        minutes = Minutes(found, roundUp: false);
                     }
 
                     var recordingItem = _libraryManager.FindByPath(path, false);
@@ -162,10 +155,15 @@ public sealed class BadgeController : ControllerBase
 
     public sealed record LiveSegment(string Type, long StartTicks, long EndTicks);
 
-    /// <param name="InProgress">The recording is still being written. False: use Jellyfin's
-    /// own segments (GET /MediaSegments/{id}), which exist once the recording is finished.</param>
+    /// <param name="InProgress">The recording is still being written. False and not
+    /// <paramref name="Provisional"/>: use Jellyfin's own segments (GET /MediaSegments/{id}),
+    /// which hold the final result.</param>
     /// <param name="Items">Commercial breaks the live Comskip scan has found so far.</param>
-    public sealed record LiveResponse(bool InProgress, IReadOnlyList<LiveSegment> Items);
+    /// <param name="Provisional">The recording has finished but its final result isn't stored
+    /// yet: <paramref name="Items"/> are the live breaks Jellyfin's segments hold until then (or
+    /// lost for a moment when Jellyfin prunes them as the file closes). Ask again; don't cache
+    /// Jellyfin's segments until this is false.</param>
+    public sealed record LiveResponse(bool InProgress, IReadOnlyList<LiveSegment> Items, bool Provisional = false);
 
     /// <summary>
     /// Commercial breaks found so far in a recording that is still in progress. Jellyfin
@@ -185,34 +183,29 @@ public sealed class BadgeController : ControllerBase
         }
 
         path ??= recordings?.GetActiveRecordingPath(id);
-        if (string.IsNullOrEmpty(path) || recordings?.GetActiveRecordingInfo(path) is null)
+        if (string.IsNullOrEmpty(path))
         {
             return Ok(new LiveResponse(false, Array.Empty<LiveSegment>()));
         }
 
-        var segments = new List<LiveSegment>();
-        if (_live.GetLiveEdl(path) is { } edl)
+        var inProgress = recordings?.GetActiveRecordingInfo(path) is not null;
+        if (!inProgress
+            && (Guid.TryParse(id, out var finishedId) && _store.IsCompleted(finishedId)
+                || _libraryManager.FindByPath(path, false) is { } finished && _store.IsCompleted(finished.Id)))
         {
-            try
-            {
-                var cfg = Plugin.Instance?.Configuration ?? new PluginConfiguration();
-                IReadOnlyList<CommercialBreak> breaks = EdlParser.Parse(edl, 0);
-                var ffprobe = _serviceProvider.GetService<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>()?.ProbePath;
-                if (cfg.AlignComskipClock && breaks.Count > 0 && !string.IsNullOrEmpty(ffprobe))
-                {
-                    // Comskip's clock starts at the first decodable picture (see ComskipClock).
-                    breaks = ComskipClock.Shift(breaks, await ComskipClock.LiveOffsetAsync(ffprobe, path, ct).ConfigureAwait(false));
-                }
-
-                segments.AddRange(EdlParser.Pad(breaks, cfg.PaddingSeconds).Select(b => new LiveSegment("Commercial", b.StartTicks, b.EndTicks)));
-            }
-            catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
-            {
-                // Being rewritten by Comskip at this instant; the next poll gets it.
-            }
+            return Ok(new LiveResponse(false, Array.Empty<LiveSegment>())); // the final result is Jellyfin's segments
         }
 
-        return Ok(new LiveResponse(true, segments));
+        // Padded and on the file's clock already, as the provider stores them. A finished recording
+        // whose final result isn't in yet still has the live breaks, which the provider serves.
+        var breaks = await _live.GetLiveBreaksAsync(path, ct).ConfigureAwait(false);
+        if (!inProgress && breaks is null)
+        {
+            return Ok(new LiveResponse(false, Array.Empty<LiveSegment>()));
+        }
+
+        var segments = (breaks ?? Array.Empty<CommercialBreak>()).Select(b => new LiveSegment("Commercial", b.StartTicks, b.EndTicks)).ToList();
+        return Ok(new LiveResponse(inProgress, segments, Provisional: !inProgress));
     }
 
     private Badge? ItemBadge(BaseItem item)

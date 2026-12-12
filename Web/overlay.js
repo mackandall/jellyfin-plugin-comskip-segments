@@ -45,9 +45,8 @@
   // running (or before a library rename's segments are republished) gets its markers
   // once they exist, without reloading the page.
   var EMPTY_RECHECK_MS = 30000;
-  // A recording still in progress: Jellyfin serves no segments for it yet, so the plugin's
-  // live scan (GET /ComskipSegments/Live/{id}) supplies the breaks found so far, re-asked
-  // this often while it keeps recording.
+  // A recording still in progress: the plugin's live scan (GET /ComskipSegments/Live/{id})
+  // supplies the breaks found so far, re-asked this often while it keeps recording.
   var LIVE_RECHECK_MS = 15000;
   var lastSignature = null;
   var liveBreaks = { itemId: null, segs: [] };
@@ -122,6 +121,11 @@
       });
   }
 
+  // While the item is still recording, /ComskipSegments/Live comes first and is asked again
+  // every LIVE_RECHECK_MS: Jellyfin's own segments for it exist (the plugin stores the breaks
+  // found so far) but keep changing, and caching the first answer would miss every later
+  // break. The same holds after the recording ends until its final result is stored (the
+  // live answer is Provisional then). After that, Jellyfin's segments are the answer.
   function fetchCommercialSegments(apiClient, itemId) {
     var cached = segmentsCache[itemId];
     if (cached) {
@@ -130,35 +134,44 @@
         return Promise.resolve(cached.segs);
       }
     }
-    return apiClient.getJSON(apiClient.getUrl('MediaSegments/' + itemId))
-      .then(function (res) {
-        var items = (res && res.Items) || [];
-        return items.filter(function (s) { return s.Type === 'Commercial'; });
-      }, function () {
-        return []; // 404 while the recording is still in progress
-      })
-      .then(function (segs) {
-        if (segs.length) {
+    return fetchLiveSegments(apiClient, itemId).then(function (live) {
+      if (live) {
+        return live;
+      }
+      return apiClient.getJSON(apiClient.getUrl('MediaSegments/' + itemId))
+        .then(function (res) {
+          var items = (res && res.Items) || [];
+          var segs = items.filter(function (s) { return s.Type === 'Commercial'; });
           segmentsCache[itemId] = { segs: segs, at: Date.now() };
           return segs;
-        }
-        return fetchLiveSegments(apiClient, itemId);
-      });
+        })
+        .catch(function (err) {
+          log('segment fetch failed for ' + itemId + ': ' + err);
+          segmentsCache[itemId] = { segs: [], at: Date.now() };
+          return [];
+        });
+    });
   }
 
+  // The breaks found so far when the item is still recording, or has finished without its
+  // final result yet; null when neither (or the plugin could not say).
   function fetchLiveSegments(apiClient, itemId) {
     return apiClient.getJSON(apiClient.getUrl('ComskipSegments/Live/' + itemId))
       .then(function (res) {
-        var live = !!(res && res.InProgress);
-        var segs = live ? (res.Items || []) : [];
-        segmentsCache[itemId] = { segs: segs, at: Date.now(), live: live };
-        liveBreaks = { itemId: live ? itemId : null, segs: segs };
+        if (!(res && (res.InProgress || res.Provisional))) {
+          if (liveBreaks.itemId === itemId) {
+            liveBreaks = { itemId: null, segs: [] };
+          }
+          return null;
+        }
+        var segs = res.Items || [];
+        segmentsCache[itemId] = { segs: segs, at: Date.now(), live: true };
+        liveBreaks = { itemId: itemId, segs: segs };
         return segs;
       })
       .catch(function (err) {
-        log('segment fetch failed for ' + itemId + ': ' + err);
-        segmentsCache[itemId] = { segs: [], at: Date.now() };
-        return [];
+        log('live segment fetch failed for ' + itemId + ': ' + err);
+        return null;
       });
   }
 
