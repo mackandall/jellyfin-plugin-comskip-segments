@@ -142,8 +142,11 @@ public class PluginConfiguration : BasePluginConfiguration
     /// DVR recording to the library (and so never fires the events
     /// <see cref="Jellyfin.Plugin.ComskipSegments.Events.RecordingWatcher"/> listens for)
     /// until AFTER it finishes, by which point the channel is already gone; reacting to
-    /// those events instead of polling was tried and confirmed too late. For anything
-    /// the poller never caught while it was recording (this feature was off, or the
+    /// those events instead of polling was tried and confirmed too late. The cache keeps
+    /// it for as long as the recording exists, and a moved recording takes it along (see
+    /// <see cref="Jellyfin.Plugin.ComskipSegments.Detection.RecordingChannelCache"/>); a
+    /// video no timer was seen for can name its channel in its nfo, and an admin can set
+    /// it through the API. For anything else (this feature was off, or the
     /// plugin/server was down at the time), it falls back to a by-name lookup against
     /// Jellyfin's recently-aired program guide (see
     /// <see cref="Jellyfin.Plugin.ComskipSegments.Detection.ChannelResolver"/>), which

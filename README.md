@@ -165,6 +165,16 @@ that case rather than being hidden outright.
   Jellyfin's library scan doesn't ask for segments, so after adding a library (or files)
   that come with `.edl`s, run Dashboard → Scheduled Tasks → **Media Segment Scan** once
   rather than wait for it; until then those videos show no commercials.
+- **Channel lists and a recording's channel:** a finished recording carries no channel, so
+  the plugin notes it from the recording's timer while it records and keeps it for as long as
+  the recording exists; a recording moved to another folder takes it along. A video saved
+  without a timer (from an IPTV catchup archive, say) can name its channel in its own nfo
+  (`<channel>`, and `<channelnumber>` if wanted). Otherwise the channel lists go by a guide
+  lookup of the show's name, and a recording whose channel can't be found is skipped by
+  either list. Admins can see and set a recording's channel:
+  `GET /ComskipSegments/Recording/{itemId}`, and
+  `POST /ComskipSegments/Recording/{itemId}/Channel` with `{"ChannelName": "..."}` (empty
+  forgets it).
 - **Library renamed or its folders edited:** Jellyfin deletes and re-creates every item
   of the library, which also deletes their segments. The plugin notices each re-added
   item that it has breaks for and publishes them again about 15 seconds later.
@@ -229,9 +239,9 @@ one item at a time:
 - **Check status**: shows the stored result without changing anything.
 - **Clear result (no re-scan)**: wipes the published segments and stored record only —
   no re-scan is queued. Use this when a result was produced by something that shouldn't
-  have run in the first place (most commonly: a channel-cache entry that expired before
-  a later automatic pass picked the item up anyway), where a forced re-run would just
-  reproduce the same unwanted result.
+  have run in the first place (for example, a recording whose channel was not known when
+  an automatic pass picked it up), where a forced re-run would just reproduce the same
+  unwanted result.
 
 ### Audio format trim
 

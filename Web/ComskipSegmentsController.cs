@@ -37,6 +37,7 @@ public sealed class ComskipSegmentsController : ControllerBase
     private readonly IServiceProvider _serviceProvider;
     private readonly Comskip.ComskipInstaller _installer;
     private readonly WebOverlayPatcher _overlay;
+    private readonly RecordingChannelCache _channels;
 
     public ComskipSegmentsController(
         ILogger<ComskipSegmentsController> logger,
@@ -45,8 +46,10 @@ public sealed class ComskipSegmentsController : ControllerBase
         DetectionStore store,
         IServiceProvider serviceProvider,
         Comskip.ComskipInstaller installer,
-        WebOverlayPatcher overlay)
+        WebOverlayPatcher overlay,
+        RecordingChannelCache channels)
     {
+        _channels = channels;
         _installer = installer;
         _overlay = overlay;
         _logger = logger;
@@ -75,6 +78,45 @@ public sealed class ComskipSegmentsController : ControllerBase
             CheckBinary(request.ComskipPath?.Trim()),
             CheckReadableFile(request.ComskipIniPath?.Trim()),
             CheckWritableDirectory(request.WorkDirectory?.Trim())));
+    }
+
+    /// <summary>A recording's channel, as the channel lists see it, and where it came from.</summary>
+    /// <param name="Source">"timer" (seen while it recorded), "nfo" (named in the video's nfo) or "admin"; null when the channel is not known.</param>
+    public sealed record RecordingChannelInfo(string Path, string? ChannelName, string? ChannelNumber, string? Source, DateTime? CapturedUtc);
+
+    /// <summary>The body of <see cref="SetRecordingChannel"/>: an empty ChannelName forgets the channel.</summary>
+    public sealed record RecordingChannelRequest(string? ChannelName, string? ChannelNumber);
+
+    [HttpGet("Recording/{itemId}")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    public ActionResult<RecordingChannelInfo> RecordingChannel([FromRoute] Guid itemId)
+    {
+        if (_libraryManager.GetItemById(itemId) is not { Path: { Length: > 0 } path })
+        {
+            return NotFound();
+        }
+
+        var known = _channels.Describe(path);
+        return Ok(new RecordingChannelInfo(path, known?.ChannelName, known?.ChannelNumber, known?.Source, known?.CapturedUtc));
+    }
+
+    /// <summary>Sets a recording's channel by hand (say, for one made before its channel was kept), or forgets it.</summary>
+    [HttpPost("Recording/{itemId}/Channel")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    public ActionResult<RecordingChannelInfo> SetRecordingChannel([FromRoute] Guid itemId, [FromBody] RecordingChannelRequest request)
+    {
+        if (_libraryManager.GetItemById(itemId) is not { Path: { Length: > 0 } path })
+        {
+            return NotFound();
+        }
+
+        var name = request.ChannelName?.Trim();
+        var number = request.ChannelNumber?.Trim();
+        _channels.SetByAdmin(path, string.IsNullOrEmpty(name)
+            ? null
+            : new ChannelResolver.ChannelInfo(name, string.IsNullOrEmpty(number) ? null : number));
+        _logger.LogInformation("Channel of {Path} set by hand to {Channel}", path, string.IsNullOrEmpty(name) ? "(forgotten)" : name);
+        return RecordingChannel(itemId);
     }
 
     /// <summary>
