@@ -44,6 +44,15 @@ public sealed class EdlParserTests : IDisposable
     }
 
     [Fact]
+    public void ParseLinesSkipsALineCutOffMidRewrite()
+    {
+        // A live .edl read while Comskip rewrites it can end part-way through a line.
+        var breaks = EdlParser.ParseLines(new[] { "100.00\t200.00\t0", "300.00\t31" }, 0);
+
+        Assert.Equal(new[] { (100.0, 200.0) }, Seconds(breaks));
+    }
+
+    [Fact]
     public void PadTrimsAsParseDoes()
     {
         var breaks = new[] { new CommercialBreak(100_0000000, 200_0000000), new CommercialBreak(300_0000000, 300_5000000) };
