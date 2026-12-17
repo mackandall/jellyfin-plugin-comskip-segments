@@ -14,6 +14,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Jellyfin.Plugin.ComskipSegments.Tests" />
     <!-- Pinned to the running Jellyfin server version (Dashboard -> About:
          "Jellyfin.Server 12.0.0.0", Debian package jellyfin-server 12.0+ubu2404).
          A version mismatch is the usual cause of load failures. -->

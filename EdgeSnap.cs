@@ -44,6 +44,25 @@ public static partial class EdgeSnap
     /// </summary>
     private const double BlackHigh = 32;
 
+    /// <summary>
+    /// ...and no pixel of the middle of the picture (<see cref="MiddleShare"/> of it each way) above
+    /// this: fully black. Junction black measures 16-18 there (CBS, Fox, Crunchyroll FAST), while a
+    /// dark picture that passes the two tests above still shows a faint image or text in the middle
+    /// (No Guns Life S02E10 3:51-3:55: a fading scene behind the copyright line, 21-37). The corners
+    /// are left out, as a station bug or a copyright line sits there and on black too.
+    /// </summary>
+    private const double BlackPeak = 20;
+
+    /// <summary>The share of the picture's width and height whose brightest pixel <see cref="BlackPeak"/> tests.</summary>
+    private const double MiddleShare = 0.7;
+
+    /// <summary>
+    /// How far a black run is looked for when edges go on the black's keyframe (a show whose hand
+    /// edits do): Comskip's edges can be seconds off the junction (No Guns Life S02E10's 5:54.8 for
+    /// the black at 5:55.9), and that black is what you'd pick by hand.
+    /// </summary>
+    internal const double KeyframeBlackWindow = 5;
+
     /// <summary>ffmpeg scene score from which a change of picture counts as a cut.</summary>
     private const double CutScore = 0.3;
 
@@ -153,6 +172,8 @@ public static partial class EdgeSnap
         IReadOnlyList<(double T, double Luma, double Scene)> frames, double t, double window, bool isStart, IReadOnlyList<double>? keyframes = null)
     {
         var runs = Runs(frames);
+        var keyed = keyframes is not null;
+        var blackWindow = keyed ? Math.Max(window, KeyframeBlackWindow) : window;
 
         // The edge is already in a black run (Comskip puts it there): the run's own end, however
         // long the black lasts. Otherwise the nearest run whose start (for a break's start) or
@@ -167,7 +188,7 @@ public static partial class EdgeSnap
 
         var near = runs
             .Where(r => isStart ? r.StartKnown : r.EndKnown)
-            .Where(r => Math.Abs((isStart ? r.Start : r.End) - t) <= window)
+            .Where(r => Math.Abs((isStart ? r.Start : r.End) - t) <= blackWindow)
             .OrderBy(r => Math.Abs((isStart ? r.Start : r.End) - t))
             .ToList();
         if (near.Count > 0)
@@ -193,6 +214,12 @@ public static partial class EdgeSnap
             if (keys.Count > 0)
             {
                 return (isStart ? keys[0] : keys[^1], Kind.BlackKeyframe, inner);
+            }
+
+            // Edges by hand on black with no keyframe in it go on its middle picture.
+            if (keyed && r.StartKnown && r.EndKnown && Middle(frames, r.Start, r.End) is { } middle)
+            {
+                return (middle, Kind.Black, inner);
             }
 
             return (isStart ? r.Start : r.End, Kind.Black, inner);
@@ -277,6 +304,17 @@ public static partial class EdgeSnap
         return runs;
     }
 
+    /// <summary>The black picture nearest the middle of the run [<paramref name="start"/>, <paramref name="end"/>).</summary>
+    private static double? Middle(IReadOnlyList<(double T, double Luma, double Scene)> frames, double start, double end)
+    {
+        var mid = (start + end) / 2;
+        return frames
+            .Where(f => f.T >= start - SamePicture && f.T < end - SamePicture && f.Luma < BlackLuma)
+            .OrderBy(f => Math.Abs(f.T - mid))
+            .Select(f => (double?)f.T)
+            .FirstOrDefault();
+    }
+
     /// <summary>The black run's pictures [<paramref name="start"/>, <paramref name="end"/>) that are keyframes, as the frames' own times.</summary>
     private static List<double> KeyframesIn(IReadOnlyList<(double T, double Luma, double Scene)> frames, double start, double end, IReadOnlyList<double> keyframes) =>
         frames
@@ -318,7 +356,7 @@ public static partial class EdgeSnap
         {
             // Far enough both ways to see the whole of the black run the edge is in: its far side
             // is where the ads begin or end (for the ruler), and either side may be the edge.
-            var reach = Math.Max(BlackReach, window + Margin);
+            var reach = Math.Max(BlackReach, (onKeyframes ? Math.Max(window, KeyframeBlackWindow) : window) + Margin);
             var (from, to) = (t - reach, t + reach);
             var frames = await DecodeAsync(ffmpegPath, ffprobePath, path, fileStart, from, to, ct).ConfigureAwait(false);
             var keys = onKeyframes ? await Keyframes.AroundAsync(ffprobePath, path, t, reach, ct).ConfigureAwait(false) : null;
@@ -330,7 +368,7 @@ public static partial class EdgeSnap
         }
     }
 
-    /// <summary>Every picture from <paramref name="from"/> to <paramref name="to"/> (seconds from the start of the file): its time, average luma, scene score.</summary>
+    /// <summary>Every picture from <paramref name="from"/> to <paramref name="to"/> (seconds from the start of the file): its time, average luma of its middle, scene score of the whole.</summary>
     private static async Task<IReadOnlyList<(double T, double Luma, double Scene)>> DecodeAsync(
         string ffmpegPath, string ffprobePath, string path, double fileStart, double from, double to, CancellationToken ct)
     {
@@ -342,6 +380,7 @@ public static partial class EdgeSnap
         var seek = Math.Max(0, (keyBefore ?? from - 8) - 0.5);
         var a = (fileStart + from).ToString("F4", CultureInfo.InvariantCulture);
         var b = (fileStart + to).ToString("F4", CultureInfo.InvariantCulture);
+        var share = MiddleShare.ToString("F2", CultureInfo.InvariantCulture);
 
         var psi = new ProcessStartInfo
         {
@@ -357,7 +396,7 @@ public static partial class EdgeSnap
             "-ss", seek.ToString("F3", CultureInfo.InvariantCulture),
             "-t", (to - seek + 0.5).ToString("F3", CultureInfo.InvariantCulture),
             "-i", path, "-map", "0:v:0", "-an", "-sn", "-dn",
-            "-vf", $"scale=320:-2,format=yuv420p,select='gte(scene\\,0)*between(t\\,{a}\\,{b})',signalstats,metadata=print:file=-",
+            "-vf", $"scale=320:-2,format=yuv420p,select='gte(scene\\,0)*between(t\\,{a}\\,{b})',crop=iw*{share}:ih*{share},signalstats,metadata=print:file=-",
             "-fps_mode", "passthrough", "-f", "null", "-"
         })
         {
@@ -391,14 +430,15 @@ public static partial class EdgeSnap
 
     /// <summary>
     /// ffmpeg's <c>metadata=print</c> output as (time from the start of the file, luma, scene score)
-    /// per picture. A picture whose bright pixels rule out black (see <see cref="BlackHigh"/>) gets
-    /// a luma no lower than <see cref="BlackLuma"/>, so only real black reads as black.
+    /// per picture. A picture whose bright pixels rule out black (see <see cref="BlackHigh"/> and
+    /// <see cref="BlackPeak"/>) gets a luma no lower than <see cref="BlackLuma"/>, so only fully
+    /// black pictures read as black. Output without YMAX (older callers) skips the peak test.
     /// </summary>
     internal static IReadOnlyList<(double T, double Luma, double Scene)> Parse(string output, double fileStart)
     {
         var frames = new List<(double T, double Luma, double Scene)>();
         double? t = null;
-        double luma = double.NaN, high = double.NaN, scene = 0;
+        double luma = double.NaN, high = double.NaN, peak = double.NaN, scene = 0;
         foreach (var raw in output.Split('\n'))
         {
             var line = raw.Trim();
@@ -409,6 +449,7 @@ public static partial class EdgeSnap
                 t = double.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) - fileStart;
                 luma = double.NaN;
                 high = double.NaN;
+                peak = double.NaN;
                 scene = 0;
             }
             else if (line.StartsWith("lavfi.scene_score=", StringComparison.Ordinal))
@@ -425,6 +466,11 @@ public static partial class EdgeSnap
             {
                 high = h;
             }
+            else if (line.StartsWith("lavfi.signalstats.YMAX=", StringComparison.Ordinal)
+                && double.TryParse(line.AsSpan(23), NumberStyles.Float, CultureInfo.InvariantCulture, out var p))
+            {
+                peak = p;
+            }
         }
 
         Flush();
@@ -434,7 +480,8 @@ public static partial class EdgeSnap
         {
             if (t is { } time && !double.IsNaN(luma))
             {
-                frames.Add((Math.Round(time, 4), high >= BlackHigh ? Math.Max(luma, BlackLuma) : luma, scene));
+                var notBlack = high >= BlackHigh || peak > BlackPeak;
+                frames.Add((Math.Round(time, 4), notBlack ? Math.Max(luma, BlackLuma) : luma, scene));
             }
         }
     }

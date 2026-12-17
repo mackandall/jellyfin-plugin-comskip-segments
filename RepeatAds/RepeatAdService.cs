@@ -193,7 +193,8 @@ public sealed class RepeatAdService
     /// </summary>
     public async Task<CheckResult> CheckAsync(
         BaseItem item, uint[] fp, IReadOnlyList<CommercialBreak> breaks, IReadOnlyList<ComskipPiece>? pieces,
-        Func<Guid, bool> isBusy, CancellationToken ct)
+        Func<Guid, bool> isBusy, CancellationToken ct,
+        Func<double, double, Task<IReadOnlyList<(double Start, double End)>>>? blackRuns = null)
     {
         var cfg = Config;
         var key = SeriesKey(item);
@@ -329,6 +330,69 @@ public sealed class RepeatAdService
                     "Break-ending countdown in {Path}: {Count} break(s) run on to it ({More:0.0} s more), from {Clips} clips of your edited breaks' last seconds",
                     item.Path, extended, more, countdown.Count);
                 combined = longer.Select(x => new CommercialBreak((long)Math.Round(x.Start * 1e7), (long)Math.Round(x.End * 1e7))).ToList();
+            }
+
+            // A break far longer than any of yours: only the ads in it (see LongBreaks).
+            if (blackRuns is not null && countdown.Count >= 2
+                && LongBreaks.Lengths(edited.Values.Select(e => ((IReadOnlyList<Span>)e.Breaks, e.Seconds))) is { } learned)
+            {
+                var trimmed = new List<Span>();
+                var notes = new List<string>();
+                foreach (var b in combined.Select(x => new Span(x.StartTicks / 1e7, x.EndTicks / 1e7)))
+                {
+                    if (b.Start < 1 || b.End > length - 5 || !LongBreaks.TooLong(b, learned))
+                    {
+                        trimmed.Add(b);
+                        continue;
+                    }
+
+                    var ends = EdgeAnchors.CountdownsIn(fp, b.Start, b.End + 5, countdown);
+                    var parts = ends.Count == 0 ? null : await LongBreaks.SplitAsync(b, ends, learned, blackRuns).ConfigureAwait(false);
+                    if (parts is null)
+                    {
+                        notes.Add($"{BreakLearning.Clock(b.Start)}–{BreakLearning.Clock(b.End)} kept ({(ends.Count == 0 ? "no countdown heard" : "no black before the countdown")})");
+                        trimmed.Add(b);
+                        continue;
+                    }
+
+                    notes.Add($"{BreakLearning.Clock(b.Start)}–{BreakLearning.Clock(b.End)} → {string.Join(", ", parts.Select(x => $"{BreakLearning.Clock(x.Start)}–{BreakLearning.Clock(x.End)}"))}");
+                    trimmed.AddRange(parts);
+                }
+
+                if (notes.Count > 0)
+                {
+                    var given = BreakLearning.Covered(combined.Select(x => new Span(x.StartTicks / 1e7, x.EndTicks / 1e7)).ToList()) - BreakLearning.Covered(trimmed);
+                    removed += Math.Max(0, given);
+                    _logger.LogInformation(
+                        "Breaks longer than the show's ({Min:0}–{Max:0} s in your edits) in {Path}: {Notes}; {Given:0} s given back to the show",
+                        learned.Min, learned.Max, item.Path, string.Join("; ", notes), given);
+                    combined = trimmed.Select(x => new CommercialBreak((long)Math.Round(x.Start * 1e7), (long)Math.Round(x.End * 1e7))).ToList();
+                }
+            }
+
+            // The closing break starts where your edits start it: at the black that far from the end.
+            if (blackRuns is not null && combined.Count > 0 && combined[^1].EndTicks / 1e7 > length - 5 && combined[^1].StartTicks / 1e7 >= 1
+                && LongBreaks.ClosingTail(edited.Values.Select(e => ((IReadOnlyList<Span>)e.Breaks, e.Seconds)), length, SameLengthSeconds) is { } tail)
+            {
+                var last = combined[^1];
+                var was = last.StartTicks / 1e7;
+                var floor = combined.Count > 1 ? combined[^2].EndTicks / 1e7 : 0;
+                if (await LongBreaks.ClosingStartAsync(length, tail, blackRuns).ConfigureAwait(false) is { } start && start > floor && Math.Abs(start - was) > 1)
+                {
+                    combined[^1] = new CommercialBreak((long)Math.Round(start * 1e7), last.EndTicks);
+                    if (start > was)
+                    {
+                        removed += start - was;
+                    }
+                    else
+                    {
+                        added += was - start;
+                    }
+
+                    _logger.LogInformation(
+                        "Closing break of {Path} starts at the black {Tail:0} s before the end, as in your edits: {Was} → {Now}",
+                        item.Path, tail, BreakLearning.Clock(was), BreakLearning.Clock(start));
+                }
             }
         }
 

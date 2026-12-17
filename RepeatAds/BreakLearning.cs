@@ -176,7 +176,7 @@ public static class BreakLearning
         return ToBreaks(spans);
     }
 
-    private static string Clock(double t) => FormattableString.Invariant($"{(int)(t / 60)}:{t % 60:00.0}");
+    internal static string Clock(double t) => FormattableString.Invariant($"{(int)(t / 60)}:{t % 60:00.0}");
 
     /// <summary>How far past the edited episodes' earliest and latest start a break is looked for, widening when nothing fits.</summary>
     private static readonly double[] PatternSlack = { 30, 60, 120 };

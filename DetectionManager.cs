@@ -1450,8 +1450,13 @@ public sealed class DetectionManager : BackgroundService
             {
                 if (await fingerprint.ConfigureAwait(false) is { } fp)
                 {
+                    var encoder = _serviceProvider.GetService<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>();
+                    Func<double, double, Task<IReadOnlyList<(double Start, double End)>>>? blackRuns =
+                        string.IsNullOrEmpty(encoder?.EncoderPath) || string.IsNullOrEmpty(encoder.ProbePath) || item.Path is not { } file
+                            ? null
+                            : (from, to) => EdgeSnap.BlackRunsAsync(encoder.EncoderPath, encoder.ProbePath, file, from, to, ct);
                     var check = await _repeats.CheckAsync(
-                        item, fp, breaks, pieces, id => IsInFlight(id) || _cuts.IsBusy(id), ct).ConfigureAwait(false);
+                        item, fp, breaks, pieces, id => IsInFlight(id) || _cuts.IsBusy(id), ct, blackRuns).ConfigureAwait(false);
                     (breaks, repeatAdded, repeatRemoved, learnedFrom) = (check.Breaks, check.AddedSeconds, check.RemovedSeconds, check.EditedEpisodes);
                 }
             }

@@ -154,6 +154,91 @@ public static class EdgeAnchors
         return result;
     }
 
+    /// <summary>Countdowns heard this far apart are different breaks' ends.</summary>
+    private const double CountdownGap = 60;
+
+    /// <summary>
+    /// Every place in [<paramref name="from"/>, <paramref name="to"/>] where the sound that ends your
+    /// breaks (<paramref name="clips"/>: the last seconds of your edited breaks) finishes, where at
+    /// least two clips agree to within a second: the ends of the breaks in that stretch, in order.
+    /// </summary>
+    public static List<double> CountdownsIn(uint[] fp, double from, double to, IReadOnlyList<uint[]> clips)
+    {
+        var item = ClipItems * RepeatMatcher.Step;
+        var heard = new List<double>();
+        foreach (var clip in clips)
+        {
+            heard.AddRange(All(clip, fp, from - item, to - item, MaxMeanBitsInside, CountdownGap).Select(x => x + item));
+        }
+
+        heard.Sort();
+        var ends = new List<double>();
+        foreach (var h in heard)
+        {
+            var near = heard.Where(x => Math.Abs(x - h) <= AgreeSeconds).ToList();
+            if (near.Count < 2)
+            {
+                continue;
+            }
+
+            var at = near.Average();
+            if (ends.Count > 0 && at - ends[^1] < CountdownGap)
+            {
+                continue;
+            }
+
+            ends.Add(at);
+        }
+
+        return ends;
+    }
+
+    /// <summary>Every spot in [from, to] where <paramref name="clip"/> is alike enough, the best of each stretch <paramref name="gap"/> long.</summary>
+    private static List<double> All(uint[] clip, uint[] fp, double from, double to, double maxMeanBits, double gap)
+    {
+        var lo = Math.Max(0, (int)(from / RepeatMatcher.Step));
+        var hi = Math.Min(fp.Length - clip.Length, (int)(to / RepeatMatcher.Step));
+        var limit = maxMeanBits * clip.Length;
+        var hits = new List<(int At, int Bits)>();
+        for (var i = lo; i <= hi; i++)
+        {
+            var bits = 0;
+            for (var c = 0; c < clip.Length && bits <= limit; c++)
+            {
+                bits += BitOperations.PopCount(clip[c] ^ fp[i + c]);
+            }
+
+            if (bits <= limit)
+            {
+                hits.Add((i, bits));
+            }
+        }
+
+        var span = (int)Math.Round(gap / RepeatMatcher.Step);
+        var result = new List<double>();
+        var k = 0;
+        while (k < hits.Count)
+        {
+            // One stretch of hits: the best of them.
+            var best = hits[k];
+            var j = k + 1;
+            while (j < hits.Count && hits[j].At - hits[k].At < span)
+            {
+                if (hits[j].Bits < best.Bits)
+                {
+                    best = hits[j];
+                }
+
+                j++;
+            }
+
+            result.Add(best.At * RepeatMatcher.Step);
+            k = j;
+        }
+
+        return result;
+    }
+
     /// <summary>Each clip's best spot in [from, to] (plus <paramref name="offset"/>); their agreed edge, if most were heard and agree.</summary>
     private static double? Agree(IEnumerable<uint[]?> clips, uint[] fp, double from, double to, double offset, double maxMeanBits)
     {
