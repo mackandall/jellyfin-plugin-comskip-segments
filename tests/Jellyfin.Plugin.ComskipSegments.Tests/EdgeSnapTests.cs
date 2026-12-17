@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
@@ -135,5 +136,58 @@ public class ClosingBreakTests
         var start = await LongBreaks.ClosingStartAsync(1920, 32.3,
             (from, to) => Task.FromResult<IReadOnlyList<(double Start, double End)>>(runs.Where(r => r.Start >= from && r.Start <= to).ToList()));
         Assert.Equal(1889.19, start!.Value, 2);
+    }
+}
+
+public class LearnedFromTests
+{
+    // No Guns Life S02E03 as you edited it.
+    private static readonly IReadOnlyList<Span> Breaks = new[] { new Span(0.1, 89.7), new Span(296.4, 420), new Span(913.5, 1046.6), new Span(1890.1, 1920) };
+
+    [Fact]
+    public void TheNextEpisodeInTheClosingBreakIsNoAd()
+    {
+        // The next episode's opening song, recorded after this one ended.
+        Assert.Equal(0, RepeatAdService.LearnedFrom(new Span(1906.2, 1917.3), Breaks, 1920));
+    }
+
+    [Fact]
+    public void InnerBreaksStillTeachAdsAndTheShowStillTeachesShow()
+    {
+        Assert.Equal(1, RepeatAdService.LearnedFrom(new Span(300, 330), Breaks, 1920));
+        Assert.Equal(-1, RepeatAdService.LearnedFrom(new Span(205.6, 295.3), Breaks, 1920));
+    }
+}
+
+public class ShortBreaksTests
+{
+    private static readonly (double Min, double Max) Usual = (117, 156);
+
+    private static Func<double, double, Task<IReadOnlyList<(double Start, double End)>>> Runs(params (double, double)[] runs) =>
+        (from, to) => Task.FromResult<IReadOnlyList<(double Start, double End)>>(runs.Where(r => r.Item2 >= from && r.Item1 <= to).Select(r => (r.Item1, r.Item2)).ToList());
+
+    [Fact]
+    public void OnlyBreaksFarShorterThanTheShowsAreSuspect()
+    {
+        Assert.True(ShortBreaks.Suspect(new Span(828.2, 858.2), 1920, Usual));
+        Assert.False(ShortBreaks.Suspect(new Span(828.2, 948.2), 1920, Usual));
+        Assert.False(ShortBreaks.Suspect(new Span(1890, 1920), 1920, Usual)); // the closing break
+    }
+
+    [Fact]
+    public async Task AFlashbackBetweenBriefBlacksIsNoAd()
+    {
+        // No Guns Life S02E07 13:48-14:18: blacks of 0.03 s and 0.27 s, nothing heard, no countdown.
+        var sign = await ShortBreaks.AdSignAsync(new Span(828.2, 858.2), new List<Span>(), new List<double>(), Runs((828.2, 828.23), (858.0, 858.27)));
+        Assert.Null(sign);
+    }
+
+    [Fact]
+    public async Task AnySignOfAnAdKeepsIt()
+    {
+        var b = new Span(828.2, 858.2);
+        Assert.NotNull(await ShortBreaks.AdSignAsync(b, new List<Span> { new(830, 850) }, new List<double>(), Runs()));
+        Assert.NotNull(await ShortBreaks.AdSignAsync(b, new List<Span>(), new List<double> { 858.0 }, Runs()));
+        Assert.NotNull(await ShortBreaks.AdSignAsync(b, new List<Span>(), new List<double>(), Runs((827.6, 828.4), (858.1, 858.9))));
     }
 }

@@ -238,17 +238,13 @@ public sealed class RepeatAdService
                         continue; // the same episode recorded twice
                     }
 
-                    var theirBreaks = edited[id].Breaks;
+                    var lesson = edited[id];
                     foreach (var m in matches)
                     {
-                        var inBreaks = BreakLearning.Cover(new Span(m.OtherStart, m.OtherEnd), theirBreaks);
-                        if (inBreaks >= 0.8)
+                        switch (LearnedFrom(new Span(m.OtherStart, m.OtherEnd), lesson.Breaks, lesson.Seconds))
                         {
-                            learnedAds.Add(new Span(m.Start, m.End));
-                        }
-                        else if (inBreaks <= 0.2)
-                        {
-                            learnedShow.Add(new Span(m.Start, m.End));
+                            case > 0: learnedAds.Add(new Span(m.Start, m.End)); break;
+                            case < 0: learnedShow.Add(new Span(m.Start, m.End)); break;
                         }
                     }
 
@@ -370,6 +366,45 @@ public sealed class RepeatAdService
                 }
             }
 
+            // A break far shorter than any of yours: kept only with a sign of an ad (see ShortBreaks).
+            if (blackRuns is not null
+                && LongBreaks.Lengths(edited.Values.Select(e => ((IReadOnlyList<Span>)e.Breaks, e.Seconds))) is { } usual)
+            {
+                var heard = mine.Select(m => new Span(m.Item1, m.Item2)).Concat(learnedAds).ToList();
+                var kept = new List<CommercialBreak>();
+                var notes = new List<string>();
+                foreach (var cb in combined)
+                {
+                    var b = new Span(cb.StartTicks / 1e7, cb.EndTicks / 1e7);
+                    if (!ShortBreaks.Suspect(b, length, usual))
+                    {
+                        kept.Add(cb);
+                        continue;
+                    }
+
+                    var ends = countdown.Count >= 2 ? EdgeAnchors.CountdownsIn(fp, b.Start, b.End + 5, countdown) : new List<double>();
+                    var sign = await ShortBreaks.AdSignAsync(b, heard, ends, blackRuns).ConfigureAwait(false);
+                    if (sign is not null)
+                    {
+                        notes.Add($"{BreakLearning.Clock(b.Start)}–{BreakLearning.Clock(b.End)} kept ({sign})");
+                        kept.Add(cb);
+                    }
+                    else
+                    {
+                        notes.Add($"{BreakLearning.Clock(b.Start)}–{BreakLearning.Clock(b.End)} given back (not heard as an ad, no countdown, no junction black)");
+                        removed += b.Length;
+                    }
+                }
+
+                if (notes.Count > 0)
+                {
+                    _logger.LogInformation(
+                        "Second look at breaks far shorter than the show's ({Min:0} s at least in your edits) in {Path}: {Notes}",
+                        usual.Min, item.Path, string.Join("; ", notes));
+                    combined = kept;
+                }
+            }
+
             // The closing break starts where your edits start it: at the black that far from the end.
             if (blackRuns is not null && combined.Count > 0 && combined[^1].EndTicks / 1e7 > length - 5 && combined[^1].StartTicks / 1e7 >= 1
                 && LongBreaks.ClosingTail(edited.Values.Select(e => ((IReadOnlyList<Span>)e.Breaks, e.Seconds)), length, SameLengthSeconds) is { } tail)
@@ -402,6 +437,25 @@ public sealed class RepeatAdService
         }
 
         return new CheckResult(combined, added, removed, evidence?.Episodes ?? 0);
+    }
+
+    /// <summary>
+    /// What a stretch of a hand-edited episode, heard again in this recording, says about it: an
+    /// ad (1) when it lies in one of your breaks, show (-1) when it lies outside them, nothing (0)
+    /// otherwise. Your breaks at the very start and end of the recording don't count as ads: they
+    /// hold the programme before or after as well (No Guns Life S02E03's closing break has the
+    /// next episode's opening song, which then got its first 11 s cut from every episode).
+    /// </summary>
+    internal static int LearnedFrom(Span stretch, IReadOnlyList<Span> breaks, double seconds)
+    {
+        var inBreaks = BreakLearning.Cover(stretch, breaks);
+        if (inBreaks <= 0.2)
+        {
+            return -1;
+        }
+
+        var inner = breaks.Where(b => b.Start >= 1 && b.End <= seconds - 5).ToList();
+        return BreakLearning.Cover(stretch, inner) >= 0.8 ? 1 : 0;
     }
 
     /// <summary>A hand-edited episode: its breaks (in seconds) and its length.</summary>
