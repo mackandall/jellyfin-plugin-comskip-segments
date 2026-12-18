@@ -87,6 +87,13 @@ public class PluginConfiguration : BasePluginConfiguration
     public int StalledRecordingTimeoutMinutes { get; set; } = 20;
 
     /// <summary>
+    /// The height Comskip analyses recordings at: 0 (the default) as recorded, or 720 or 480 for a
+    /// copy made on the GPU Jellyfin's hardware transcoding is set up with, scaled down and tone
+    /// mapped to SDR, of recordings taller than 1080p or in HDR. See <see cref="Comskip.ScaledCopy"/>.
+    /// </summary>
+    public int AnalysisHeight { get; set; }
+
+    /// <summary>
     /// With live scans on, store the breaks the live Comskip has found so far as Jellyfin
     /// Commercial segments while the recording is still being written, so a client that
     /// reads Jellyfin's own segments can skip them before the recording finishes. The

@@ -1096,7 +1096,7 @@
             };
             var STAGES = {
                 starting: "Starting", audio: "Checking the audio format", "program-start": "Looking for the program start",
-                comskip: "Comskip is scanning", repeats: "Checking for repeated ads", edges: "Lining up the break edges", saving: "Saving the breaks"
+                copy: "Making a smaller copy for Comskip", comskip: "Comskip is scanning", repeats: "Checking for repeated ads", edges: "Lining up the break edges", saving: "Saving the breaks"
             };
 
             function reasonPill(r) {
@@ -1160,7 +1160,7 @@
                         + '<span class="csd-wlab">Worker ' + w + " · " + (paused ? "Paused" : esc(STAGES[j.Stage] || j.Stage)) + "</span>"
                         + '<div style="font-weight:600">' + esc(j.Name) + "</div>"
                         + (j.Folder ? '<div class="csd-wpath">' + esc(j.Folder) + "</div>" : "")
-                        + (j.Stage === "comskip" ? '<div class="csd-progress" style="margin:2px 0" aria-label="' + (pct == null ? "progress not known yet" : pct + " percent") + '"><div style="width:' + (pct || 0) + '%"></div></div>' : "")
+                        + (j.Stage === "comskip" || j.Stage === "copy" ? '<div class="csd-progress" style="margin:2px 0" aria-label="' + (pct == null ? "progress not known yet" : pct + " percent") + '"><div style="width:' + (pct || 0) + '%"></div></div>' : "")
                         + '<div class="csd-wmeta">'
                         + (pct != null ? "<span><b>" + pct + "%</b> through the file</span>" : "")
                         + (paused ? '<span class="csd-pill wait">Paused ' + clock(j.PausedSeconds) + "</span>" : "<span>Running <b>" + clock(j.Seconds) + "</b></span>")
@@ -1168,7 +1168,7 @@
                         + reasonPill(j.Reason) + "</div>"
                         + '<div class="csd-row">'
                         + (paused ? '<button type="button" class="csd-btn sm primary" data-qresume="' + j.Id + '">Resume</button>'
-                            : '<button type="button" class="csd-btn sm" data-qpause="' + j.Id + '"' + (j.CanPause ? "" : ' disabled title="Only Comskip itself can be paused; this step is short"') + ">Pause</button>")
+                            : '<button type="button" class="csd-btn sm" data-qpause="' + j.Id + '"' + (j.CanPause ? "" : ' disabled title="Only Comskip, and the copy made for it, can be paused; this step is short"') + ">Pause</button>")
                         + '<button type="button" class="csd-btn sm danger" data-qcancel="' + j.Id + '" data-name="' + esc(j.Name) + '">Cancel scan</button></div>'
                         + "</div>");
                 }

@@ -8,6 +8,7 @@ using System.Threading;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.ComskipSegments.Comskip;
+using Jellyfin.Plugin.ComskipSegments.Configuration;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.MediaEncoding;
 using Microsoft.Extensions.DependencyInjection;
@@ -87,6 +88,22 @@ public sealed class LiveScanCoordinator : IDisposable
     /// self-exited one comes back, so a count on the job would reset with it.
     /// </summary>
     private const int MaxRestarts = 2;
+
+    /// <summary>How much of a scaled copy must be written before a live Comskip opens it.</summary>
+    private const long MinCopyBytes = 1_000_000;
+
+    /// <summary>How long a new scaled copy may take to write its start.</summary>
+    private static readonly TimeSpan CopyStartLimit = TimeSpan.FromSeconds(30);
+
+    // The scaled copies being made, by recording, which outlive a live job that is started
+    // again; null for a recording read as it is (no copy wanted, or it failed to start).
+    private readonly ConcurrentDictionary<string, ScaledCopy.Following?> _copies = new(StringComparer.OrdinalIgnoreCase);
+
+    // The copies being started in the background, by recording, each with the object only its
+    // start holds: one whose entry has gone or changed by the time it has started is dropped.
+    private readonly Dictionary<string, object> _copyStarts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _copyGate = new();
+    private readonly CancellationTokenSource _stopping = new();
 
     // A live scan must have read at least this much of the recording for its list to be
     // the whole picture: at harvest to be trusted, and while recording to be allowed to
@@ -187,6 +204,16 @@ public sealed class LiveScanCoordinator : IDisposable
 
         try
         {
+            // A copy scaled down on the GPU, when one is asked for: Comskip reads it as it grows.
+            // It is started in the background, so it holds up no other recording's live scan:
+            // the starter's next poll comes back here and starts Comskip on it.
+            if (!CopyFor(key, mediaPath, workDir, out var copy))
+            {
+                return;
+            }
+
+            var readPath = copy?.Path ?? mediaPath;
+
             Directory.CreateDirectory(workDir);
             ComskipRunner.ClearOldOutput(workDir, mediaPath, _logger);
             var baseName = Path.GetFileNameWithoutExtension(mediaPath);
@@ -212,7 +239,7 @@ public sealed class LiveScanCoordinator : IDisposable
             };
             psi.ArgumentList.Add($"--ini={iniPath}");
             psi.ArgumentList.Add($"--output={workDir}");
-            psi.ArgumentList.Add(mediaPath);
+            psi.ArgumentList.Add(readPath);
 
             var process = new Process { StartInfo = psi, EnableRaisingEvents = false };
             var log = new OutputTail();
@@ -229,7 +256,7 @@ public sealed class LiveScanCoordinator : IDisposable
             process.BeginErrorReadLine();
 
             var edlPath = Path.Combine(workDir, baseName + ".edl");
-            var job = new LiveJob(process, edlPath, Path.Combine(workDir, baseName + MasterEdlSuffix), DateTime.UtcNow, log);
+            var job = new LiveJob(process, edlPath, Path.Combine(workDir, baseName + MasterEdlSuffix), DateTime.UtcNow, log, readPath);
 
             if (!_jobs.TryAdd(key, job))
             {
@@ -308,7 +335,7 @@ public sealed class LiveScanCoordinator : IDisposable
             return last; // harvested or disposed meanwhile
         }
 
-        if (finished && !FinishedWithFile(job, mediaPath))
+        if (finished && !FinishedWithFile(job, job.ReadPath))
         {
             return last; // gave up part-way: PruneStale drops it and the starter brings it back
         }
@@ -336,7 +363,7 @@ public sealed class LiveScanCoordinator : IDisposable
 
                 if (written > job.LastPassUtc && TryReadStable(job.MasterEdlPath, out var passText))
                 {
-                    var catchingUp = ReadProgress(job.Process.Id, mediaPath) is < MinHarvestProgress;
+                    var catchingUp = ReadProgress(job.Process.Id, job.ReadPath) is < MinHarvestProgress;
                     if (job.CatchingUpFromSeed && catchingUp)
                     {
                         // replaying what the previous process already judged: passed over
@@ -379,7 +406,7 @@ public sealed class LiveScanCoordinator : IDisposable
         }
 
         IReadOnlyList<CommercialBreak> result = pass;
-        if (!finished && last is { Count: > 0 } && ReadProgress(job.Process.Id, mediaPath) is < MinHarvestProgress)
+        if (!finished && last is { Count: > 0 } && ReadProgress(job.Process.Id, job.ReadPath) is < MinHarvestProgress)
         {
             // Catching up after a restart: this list is a prefix of what the previous
             // process had seen. Keep the breaks beyond where it has reached.
@@ -629,7 +656,7 @@ public sealed class LiveScanCoordinator : IDisposable
             try
             {
                 var exited = job.Process.HasExited;
-                result.Add(new LiveScanInfo(path, job.StartedUtc, exited ? null : ReadProgress(job.Process.Id, path), exited));
+                result.Add(new LiveScanInfo(path, job.StartedUtc, exited ? null : ReadProgress(job.Process.Id, job.ReadPath), exited));
             }
             catch (InvalidOperationException)
             {
@@ -658,14 +685,29 @@ public sealed class LiveScanCoordinator : IDisposable
     /// Comskip run — if no live job was tracked for this path, it never produced an .edl,
     /// or (see class remarks) it had already exited on its own, which makes its partial
     /// .edl unreliable rather than a trustworthy stand-in for the whole recording. Hold
-    /// <see cref="LockPublishAsync"/> around the call.
+    /// <see cref="LockPublishAsync"/> around the call. <paramref name="copy"/> is the scaled
+    /// copy made for the live job, still being made, or null: the caller finishes it
+    /// (<see cref="ScaledCopy.Following.FinishAsync"/>) once it has released the lock, and the
+    /// scan after the recording reads it, and the caller disposes it.
     /// </summary>
-    public string? TryHarvest(string mediaPath)
+    public string? TryHarvest(string mediaPath, out ScaledCopy.Following? copy)
     {
         var key = Normalize(mediaPath);
         _restarts.TryRemove(key, out _);
+        copy = TakeCopy(key);
         if (!_jobs.TryRemove(key, out var job))
         {
+            return null;
+        }
+
+        if (copy is not null)
+        {
+            // It read the copy, which may lag the recording: the scan after the recording reads
+            // the copy instead (Comskip reads a scaled copy in a fraction of the time), once
+            // ffmpeg has caught up with the end of the recording.
+            TryKill(job.Process);
+            job.Process.Dispose();
+            _logger.LogInformation("Live Comskip scan for {Path} read a scaled copy; the scan after the recording reads the copy", mediaPath);
             return null;
         }
 
@@ -678,13 +720,13 @@ public sealed class LiveScanCoordinator : IDisposable
         // growing, Comskip waits live_tv_retries x 4 s at the end of the file and exits, having
         // read all of it (seen 2026-11-01: Tracker's scan exited 90 s after the recording ended,
         // and was thrown away). Only an exit while the file was still growing is a give-up.
-        var finishedFile = selfExited && FinishedWithFile(job, mediaPath);
+        var finishedFile = selfExited && FinishedWithFile(job, job.ReadPath);
 
         // Alive isn't enough: a live scan can fall behind the recording (seen live: a busy
         // server, two back-to-back recordings plus Intro Skipper, left one still reading the
         // early part of the file when the recording ended; its result said "no commercials",
         // a full scan found 3). Read how far into the file it got before stopping it.
-        var progress = selfExited ? null : ReadProgress(job.Process.Id, mediaPath);
+        var progress = selfExited ? null : ReadProgress(job.Process.Id, job.ReadPath);
 
         TryKill(job.Process);
         job.Process.Dispose();
@@ -765,7 +807,7 @@ public sealed class LiveScanCoordinator : IDisposable
                 continue;
             }
 
-            if (hasExited && FinishedWithFile(job, path) && job.StartedUtc >= cutoff)
+            if (hasExited && FinishedWithFile(job, job.ReadPath) && job.StartedUtc >= cutoff)
             {
                 continue; // finished with the whole file: kept for TryHarvest (dropped if the file grows again)
             }
@@ -794,6 +836,7 @@ public sealed class LiveScanCoordinator : IDisposable
                 _logger.LogWarning("Abandoning stale live Comskip scan for {Path}", path);
                 TryKill(job.Process);
                 job.Process.Dispose();
+                DropCopy(path);
             }
         }
 
@@ -889,6 +932,150 @@ public sealed class LiveScanCoordinator : IDisposable
 
         _jobs.Clear();
         _restarts.Clear();
+        lock (_copyGate)
+        {
+            _copyStarts.Clear();
+            _stopping.Cancel();
+            foreach (var path in _copies.Keys.ToList())
+            {
+                DropCopy(path);
+            }
+        }
+    }
+
+    /// <summary>
+    /// The scaled copy a live job for <paramref name="mediaPath"/> reads, when one is asked for:
+    /// the one already being made (a job started again keeps reading it), or null to read the
+    /// recording. False while the copy is being started in the background: called again, this
+    /// answers once ffmpeg has written the copy's start.
+    /// </summary>
+    private bool CopyFor(string key, string mediaPath, string workDir, out ScaledCopy.Following? copy)
+    {
+        copy = null;
+        var cfg = Plugin.Instance?.Configuration;
+        var copies = _serviceProvider.GetService<ScaledCopy>();
+        if (cfg is null || copies is null || ScaledCopy.Height(cfg) == 0)
+        {
+            return true;
+        }
+
+        lock (_copyGate)
+        {
+            if (_disposed || _copyStarts.ContainsKey(key))
+            {
+                return false;
+            }
+
+            if (_copies.TryGetValue(key, out var known))
+            {
+                if (known is not { HasExited: true })
+                {
+                    copy = known;
+                    return true;
+                }
+
+                _logger.LogInformation("The scaled copy of {Path} stopped; starting it again. {Tail}", mediaPath, known.Tail);
+                DropCopy(key);
+            }
+
+            var mine = new object();
+            _copyStarts[key] = mine;
+            var stopping = _stopping.Token;
+            _ = Task.Run(() => StartCopyAsync(key, mine, mediaPath, workDir, cfg, copies, stopping), CancellationToken.None);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Starts the copy for <see cref="CopyFor"/> and keeps it for the live job, or null when the
+    /// recording is to be read as it is; dropped when the recording was harvested meanwhile.
+    /// </summary>
+    private async Task StartCopyAsync(string key, object mine, string mediaPath, string workDir, PluginConfiguration cfg, ScaledCopy copies, CancellationToken stopping)
+    {
+        ScaledCopy.Following? started = null;
+        try
+        {
+            var stall = TimeSpan.FromMinutes(Math.Max(1, cfg.StalledRecordingTimeoutMinutes));
+            started = await copies.StartFollowingAsync(mediaPath, workDir, cfg, stall, stopping).ConfigureAwait(false);
+
+            // Comskip probes what is there when it opens the file.
+            var deadline = DateTime.UtcNow + CopyStartLimit;
+            while (started is { HasExited: false } && DateTime.UtcNow < deadline && SafeLength(started.Path) < MinCopyBytes)
+            {
+                await Task.Delay(500, stopping).ConfigureAwait(false);
+            }
+
+            if (started is not null && (started.HasExited || SafeLength(started.Path) < MinCopyBytes))
+            {
+                _logger.LogWarning("The scaled copy of {Path} did not start; the live scan reads the recording. {Tail}", mediaPath, started.Tail);
+                Drop(started);
+                started = null;
+            }
+        }
+        catch (Exception ex)
+        {
+            if (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(ex, "Could not start the scaled copy of {Path}; the live scan reads the recording", mediaPath);
+            }
+
+            if (started is not null)
+            {
+                Drop(started);
+                started = null;
+            }
+        }
+
+        lock (_copyGate)
+        {
+            if (_copyStarts.TryGetValue(key, out var current) && ReferenceEquals(current, mine))
+            {
+                _copyStarts.Remove(key);
+                _copies[key] = started;
+                return;
+            }
+        }
+
+        if (started is not null)
+        {
+            Drop(started); // harvested or disposed meanwhile
+        }
+    }
+
+    /// <summary>Takes the copy made for <paramref name="key"/> out of this coordinator's hands; one still starting is dropped once it has.</summary>
+    private ScaledCopy.Following? TakeCopy(string key)
+    {
+        lock (_copyGate)
+        {
+            _copyStarts.Remove(key);
+            return _copies.TryRemove(key, out var copy) ? copy : null;
+        }
+    }
+
+    private void DropCopy(string key)
+    {
+        if (_copies.TryRemove(key, out var copy) && copy is not null)
+        {
+            Drop(copy);
+        }
+    }
+
+    private static void Drop(ScaledCopy.Following copy)
+    {
+        copy.Dispose();
+        ScaledCopy.Delete(copy.Path);
+    }
+
+    private static long SafeLength(string path)
+    {
+        try
+        {
+            return new FileInfo(path).Length;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return 0;
+        }
     }
 
     private sealed class Releaser : IDisposable
@@ -900,7 +1087,8 @@ public sealed class LiveScanCoordinator : IDisposable
         public void Dispose() => _gate.Release();
     }
 
-    private sealed record LiveJob(Process Process, string EdlPath, string MasterEdlPath, DateTime StartedUtc, OutputTail Log)
+    /// <param name="ReadPath">The file Comskip reads: the recording, or its scaled copy (<see cref="ScaledCopy"/>).</param>
+    private sealed record LiveJob(Process Process, string EdlPath, string MasterEdlPath, DateTime StartedUtc, OutputTail Log, string ReadPath)
     {
         /// <summary>Held while the tracker is fed.</summary>
         public object Gate { get; } = new();

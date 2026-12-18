@@ -352,9 +352,10 @@ its breaks frame by frame and, if you like, cut them out of the file.
 The **Queue** tab shows what Comskip is doing:
 
 - **Now scanning:** one card per worker with the recording, its stage (audio check, program
-  start, Comskip), how far Comskip has read the file, the time so far and a guess at the time
-  left, and why it was queued. **Pause** freezes Comskip where it is and **Resume** lets it carry
-  on (paused time doesn't count towards the per-file timeout); **Cancel scan** ends it, and the
+  start, the smaller copy made with **Analysis height**, Comskip), how far Comskip or the copy has
+  read the file, the time so far and a guess at the time left, and why it was queued. **Pause**
+  freezes Comskip or the copy where it is and **Resume** lets it carry on (paused time doesn't
+  count towards the per-file timeout); **Cancel scan** ends it, and the
   recording keeps the breaks it had: a re-scan replaces them only when it finishes.
 - **Pause the queue:** nothing new starts until you resume it, also after a server restart; the
   scans running at the time carry on unless you pause them too.

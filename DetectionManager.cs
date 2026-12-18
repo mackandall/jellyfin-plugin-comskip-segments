@@ -37,6 +37,7 @@ public sealed class DetectionManager : BackgroundService
     private readonly ILibraryManager _libraryManager;
     private readonly IServiceProvider _serviceProvider;
     private readonly ComskipRunner _runner;
+    private readonly ScaledCopy _copies;
     private readonly DetectionStore _store;
     private readonly RecordingChannelCache _channelCache;
     private readonly LiveScanCoordinator _liveScanCoordinator;
@@ -90,6 +91,7 @@ public sealed class DetectionManager : BackgroundService
         ILibraryManager libraryManager,
         IServiceProvider serviceProvider,
         ComskipRunner runner,
+        ScaledCopy copies,
         DetectionStore store,
         RecordingChannelCache channelCache,
         LiveScanCoordinator liveScanCoordinator,
@@ -110,6 +112,7 @@ public sealed class DetectionManager : BackgroundService
         _libraryManager = libraryManager;
         _serviceProvider = serviceProvider;
         _runner = runner;
+        _copies = copies;
         _store = store;
         _channelCache = channelCache;
         _liveScanCoordinator = liveScanCoordinator;
@@ -846,6 +849,7 @@ public sealed class DetectionManager : BackgroundService
 
         _libraryManager.ItemAdded += OnItemAdded;
         _ = Task.Run(SeedOwnedEdls, stoppingToken);
+        _ = Task.Run(() => ScaledCopy.Sweep(Config.WorkDirectory?.Trim() ?? string.Empty, _logger), stoppingToken);
         RestoreSavedQueue();
 
         var workers = new Task[workerCount];
@@ -979,25 +983,29 @@ public sealed class DetectionManager : BackgroundService
 
         public string? Path { get; set; }
 
-        /// <summary>starting, audio, program-start, comskip, saving.</summary>
+        /// <summary>starting, audio, program-start, copy, comskip, saving.</summary>
         public string Stage { get; set; } = "starting";
 
+        /// <summary>The process that can be paused: the scaled copy's ffmpeg, then Comskip.</summary>
         public int? Pid { get; set; }
+
+        /// <summary>The file Comskip reads, when it isn't <see cref="Path"/>: its scaled copy.</summary>
+        public string? ReadPath { get; set; }
 
         public DateTime? ComskipStartedUtc { get; set; }
 
-        /// <summary>The time Comskip has actually run (not while paused).</summary>
+        /// <summary>The time Comskip, or the scaled copy's ffmpeg before it, has actually run (not while paused).</summary>
         public System.Diagnostics.Stopwatch ComskipActive { get; } = new();
 
         /// <summary>When it was paused (null: not paused).</summary>
         public DateTime? PausedUtc { get; private set; }
 
-        /// <summary>Only Comskip itself can be paused, not the audio or program-start checks before it.</summary>
+        /// <summary>Only Comskip, and the scaled copy made for it, can be paused, not the audio or program-start checks before them.</summary>
         public bool CanPause => Pid is not null && OperatingSystem.IsLinux();
 
         private readonly object _pauseGate = new();
 
-        /// <summary>Freezes Comskip where it is (SIGSTOP); <see cref="Resume"/> lets it carry on.</summary>
+        /// <summary>Freezes Comskip, or the copy's ffmpeg, where it is (SIGSTOP); <see cref="Resume"/> lets it carry on.</summary>
         public bool Pause()
         {
             lock (_pauseGate)
@@ -1139,10 +1147,13 @@ public sealed class DetectionManager : BackgroundService
         return count;
     }
 
-    /// <summary>How far Comskip has read the file (0–1), from the position of its open file; null if not known.</summary>
+    /// <summary>
+    /// How far Comskip, or the scaled copy's ffmpeg, has read the file it reads (0–1), from the
+    /// position of its open file; null if not known.
+    /// </summary>
     public static double? Progress(RunningScan job)
     {
-        if (job.Pid is not { } pid || job.Path is not { } path || !OperatingSystem.IsLinux())
+        if (job.Pid is not { } pid || (job.ReadPath ?? job.Path) is not { } path || !OperatingSystem.IsLinux())
         {
             return null;
         }
@@ -1310,15 +1321,44 @@ public sealed class DetectionManager : BackgroundService
         // case: the live process tailed the ORIGINAL, pre-trim bytes, so its EDL's
         // offsets no longer line up with the file now sitting at this path.
         string? harvestedEdlPath;
+        ScaledCopy.Following? liveCopy;
         using (await _liveScanCoordinator.LockPublishAsync().ConfigureAwait(false))
         {
-            harvestedEdlPath = _liveScanCoordinator.TryHarvest(item.Path);
+            harvestedEdlPath = _liveScanCoordinator.TryHarvest(item.Path, out liveCopy);
         }
+
+        string? analysed = null; // the scaled copy Comskip read, when it read one
+        using var dropCopies = new OnDispose(() => // whatever way this scan ends
+        {
+            ScaledCopy.Delete(liveCopy?.Path);
+            ScaledCopy.Delete(analysed);
+        });
 
         if (audioTrimApplied && harvestedEdlPath is not null)
         {
             _logger.LogInformation("Discarding live-harvested EDL for {Path}: audio-trim shifted the timeline, forcing a fresh scan", item.Path);
             harvestedEdlPath = null;
+        }
+
+        if (liveCopy is not null)
+        {
+            // The live scan read a scaled copy, which may lag the recording. Finished here, not
+            // under the lock above that live publishes wait on: once ffmpeg has caught up with
+            // the end of the recording, the scan below reads the copy (ScaledCopy.PrepareAsync).
+            // Not after a trim: the copy is of the recording before it.
+            job.Stage = "copy";
+            using (liveCopy)
+            {
+                if (!audioTrimApplied)
+                {
+                    await liveCopy.FinishAsync(ct).ConfigureAwait(false);
+                }
+            }
+
+            if (audioTrimApplied)
+            {
+                ScaledCopy.Delete(liveCopy.Path);
+            }
         }
 
         // The repeat-ad check's fingerprint is made alongside Comskip: both read the same file,
@@ -1361,14 +1401,41 @@ public sealed class DetectionManager : BackgroundService
         }
         else
         {
-            _logger.LogInformation("Running Comskip on {Path}", item.Path);
+            // A copy scaled down on the GPU when one is asked for (Analysis height): Comskip
+            // reads it in place of the recording, and its breaks fall at the recording's times.
+            // ffmpeg can be paused and shows its progress, as Comskip does.
+            job.Stage = "copy";
+            try
+            {
+                analysed = await _copies.PrepareAsync(
+                    item.Path,
+                    cfg.WorkDirectory,
+                    cfg,
+                    TimeSpan.FromMinutes(Math.Max(1, cfg.PerFileTimeoutMinutes)),
+                    ct,
+                    pid =>
+                    {
+                        job.Pid = pid;
+                        job.ComskipActive.Restart();
+                    },
+                    () => job.ComskipActive.Elapsed).ConfigureAwait(false);
+            }
+            finally
+            {
+                job.Resume();
+                job.Pid = null;
+                job.ComskipActive.Reset();
+            }
+
+            _logger.LogInformation("Running Comskip on {Path}", analysed ?? item.Path);
             job.Stage = "comskip";
+            job.ReadPath = analysed;
             job.ComskipStartedUtc = DateTime.UtcNow;
             result = await _runner.RunAsync(
                 cfg.ComskipPath,
                 cfg.ComskipIniPath,
                 cfg.WorkDirectory,
-                item.Path,
+                analysed ?? item.Path,
                 cfg.PerFileTimeoutMinutes,
                 ct,
                 pid =>
@@ -1381,7 +1448,9 @@ public sealed class DetectionManager : BackgroundService
                 keepFrames: cfg.KeepFrameData).ConfigureAwait(false);
             job.Resume(); // only if it was paused when Comskip ended (it can't, but never leave it marked so)
             job.Pid = null;
+            job.ReadPath = null;
             job.ComskipActive.Stop();
+            ScaledCopy.Delete(analysed);
         }
 
         job.Stage = "saving";

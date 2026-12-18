@@ -24,13 +24,17 @@ public static class FrameData
     /// <summary>The file in each folder that names its recording.</summary>
     private const string RecordingFile = "recording.txt";
 
-    /// <summary>The folder for <paramref name="mediaPath"/>: its file name, and a hash of its path to keep two recordings of the same name apart.</summary>
+    /// <summary>The folder for <paramref name="mediaPath"/> (<see cref="NameFor"/>).</summary>
     public static string FolderFor(string dataFolder, string mediaPath)
+        => Path.Combine(dataFolder, FolderName, NameFor(mediaPath));
+
+    /// <summary>A folder name for <paramref name="mediaPath"/>: its file name, and a hash of its path to keep two recordings of the same name apart.</summary>
+    public static string NameFor(string mediaPath)
     {
         var name = Path.GetFileNameWithoutExtension(mediaPath);
         var safe = new string(name.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c).ToArray());
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(mediaPath)))[..8].ToLowerInvariant();
-        return Path.Combine(dataFolder, FolderName, safe + "-" + hash);
+        return safe + "-" + hash;
     }
 
     /// <summary>
