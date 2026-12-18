@@ -34,6 +34,9 @@ public sealed class BadgeController : ControllerBase
     private const string StateScanning = "scanning";
     private const string StateFound = "found";
     private const string StateNone = "none";
+
+    /// <summary>The commercials were cut out of the file: an icon, not "0m".</summary>
+    private const string StateCut = "cut";
     private const string StateFailed = "failed";
     private const string StateSummary = "summary";
 
@@ -228,6 +231,7 @@ public sealed class BadgeController : ControllerBase
         return record.Status switch
         {
             DetectionStatus.Detected => new Badge(StateFound, Minutes(record.Breaks, roundUp: true), record.Source ?? DetectionRecord.SourceComskip),
+            DetectionStatus.NoCommercials when record.Source == DetectionRecord.SourceCut => new Badge(StateCut, Source: DetectionRecord.SourceCut),
             DetectionStatus.NoCommercials => new Badge(StateNone, 0, record.Source ?? DetectionRecord.SourceComskip),
             _ => new Badge(StateFailed)
         };

@@ -51,6 +51,7 @@
     '.csb-found,.csb-summary{background:#15803d;color:#fff}',
     '.csb-scanning{background:#f59e0b;color:#1c1300}',
     '.csb-none{background:#4b5058;color:#fff}',
+    '.csb-cut{background:#1d6fd8;color:#fff}',
     '.csb-failed{background:#c62828;color:#fff}',
     '.csb-card{position:absolute;left:8px;bottom:12px;z-index:2}',
     '.csb-list{margin-left:10px;vertical-align:middle}',
@@ -108,6 +109,8 @@
         return 'Commercials marked: ' + b.Minutes + ' min' + (b.Source === 'edl' ? ' (from an existing .edl)' : '');
       case 'none':
         return 'Scanned: no commercials found';
+      case 'cut':
+        return 'Commercials cut out of the file';
       case 'failed':
         return 'Commercial scan failed';
       case 'scanning':
@@ -125,6 +128,7 @@
     switch (b.State) {
       case 'found': return b.Minutes + 'm';
       case 'none': return '0m';
+      case 'cut': return '';
       case 'failed': return '!';
       default: return b.Minutes != null ? b.Minutes + 'm' : '';
     }
@@ -137,6 +141,7 @@
     switch (b.State) {
       case 'found': return b.Minutes + ' min of ads' + (b.Source === 'edl' ? ' · from .edl' : '');
       case 'none': return 'No commercials found';
+      case 'cut': return 'Commercials cut out';
       case 'failed': return 'Commercial scan failed';
       default: return 'Scanning for commercials';
     }
