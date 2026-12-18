@@ -45,16 +45,21 @@ public static partial class EdgeSnap
     private const double BlackHigh = 32;
 
     /// <summary>
-    /// ...and no pixel of the middle of the picture (<see cref="MiddleShare"/> of it each way) above
-    /// this: fully black. Junction black measures 16-18 there (CBS, Fox, Crunchyroll FAST), while a
-    /// dark picture that passes the two tests above still shows a faint image or text in the middle
-    /// (No Guns Life S02E10 3:51-3:55: a fading scene behind the copyright line, 21-37). The corners
-    /// are left out, as a station bug or a copyright line sits there and on black too.
+    /// ...and no pixel of the middle of the picture above this: fully black. Junction black
+    /// measures 16-18 there (CBS, Fox, Crunchyroll FAST), while a dark picture that passes the two
+    /// tests above still shows a faint image or text (No Guns Life S02E10 3:51-3:55: a fading scene
+    /// behind the copyright line, 21-37; S01E01 3:27.4: the copyright line alone on black, at the
+    /// bottom). The middle is the picture's middle <see cref="MiddleWidth"/> across, all the way
+    /// down but for a thin strip at the top and bottom (<see cref="EdgeStrip"/>, where caption data
+    /// and capture noise show): a station bug sits in a corner and stays on black too.
     /// </summary>
     private const double BlackPeak = 20;
 
-    /// <summary>The share of the picture's width and height whose brightest pixel <see cref="BlackPeak"/> tests.</summary>
-    private const double MiddleShare = 0.7;
+    /// <summary>The share of the picture's width that <see cref="BlackPeak"/> tests, in the middle.</summary>
+    private const double MiddleWidth = 0.6;
+
+    /// <summary>The share of the picture's height left out at the top and at the bottom.</summary>
+    private const double EdgeStrip = 0.03;
 
     /// <summary>
     /// How far a black run is looked for when edges go on the black's keyframe (a show whose hand
@@ -380,7 +385,8 @@ public static partial class EdgeSnap
         var seek = Math.Max(0, (keyBefore ?? from - 8) - 0.5);
         var a = (fileStart + from).ToString("F4", CultureInfo.InvariantCulture);
         var b = (fileStart + to).ToString("F4", CultureInfo.InvariantCulture);
-        var share = MiddleShare.ToString("F2", CultureInfo.InvariantCulture);
+        var width = MiddleWidth.ToString("F2", CultureInfo.InvariantCulture);
+        var height = (1 - (2 * EdgeStrip)).ToString("F2", CultureInfo.InvariantCulture);
 
         var psi = new ProcessStartInfo
         {
@@ -396,7 +402,7 @@ public static partial class EdgeSnap
             "-ss", seek.ToString("F3", CultureInfo.InvariantCulture),
             "-t", (to - seek + 0.5).ToString("F3", CultureInfo.InvariantCulture),
             "-i", path, "-map", "0:v:0", "-an", "-sn", "-dn",
-            "-vf", $"scale=320:-2,format=yuv420p,select='gte(scene\\,0)*between(t\\,{a}\\,{b})',crop=iw*{share}:ih*{share},signalstats,metadata=print:file=-",
+            "-vf", $"scale=320:-2,format=yuv420p,select='gte(scene\\,0)*between(t\\,{a}\\,{b})',crop=iw*{width}:ih*{height},signalstats,metadata=print:file=-",
             "-fps_mode", "passthrough", "-f", "null", "-"
         })
         {
