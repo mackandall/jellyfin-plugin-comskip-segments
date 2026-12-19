@@ -191,6 +191,20 @@ public sealed class DetectionManager : BackgroundService
         }
     }
 
+    /// <summary>The ad-break slates of <paramref name="path"/> (see <see cref="Slate"/>); null when that fails.</summary>
+    private async Task<IReadOnlyList<Slate.Run>?> FindSlatesAsync(string ffmpeg, string path, double minSeconds, CancellationToken ct)
+    {
+        try
+        {
+            return await Slate.FindAsync(ffmpeg, path, minSeconds, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Slate check failed for {Path}; keeping the breaks as they were", path);
+            return null;
+        }
+    }
+
     /// <summary>The letterbox samples of <paramref name="path"/> (see <see cref="Letterbox"/>); null when that fails.</summary>
     private async Task<IReadOnlyList<Letterbox.Sample>?> MeasureLetterboxAsync(string ffmpeg, string path, CancellationToken ct)
     {
@@ -1332,6 +1346,17 @@ public sealed class DetectionManager : BackgroundService
             fingerprint = Task.Run(() => _repeats.FingerprintAsync(path, fpCancel.Token), fpCancel.Token);
         }
 
+        // The slate check too: one pass over the sound (~4 s for half an hour), then keyframes of each long silence.
+        Task<IReadOnlyList<Slate.Run>?>? slates = null;
+        if (cfg.DetectSlateBreaks
+            && _serviceProvider.GetService<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>()?.EncoderPath is { Length: > 0 } slFfmpeg
+            && (harvestedEdlPath is not null || ComskipInstaller.IsInstalled(cfg)))
+        {
+            var path = item.Path;
+            var minSlate = Math.Clamp(cfg.SlateMinSeconds, 15, 600);
+            slates = Task.Run(() => FindSlatesAsync(slFfmpeg, path, minSlate, fpCancel.Token), fpCancel.Token);
+        }
+
         // The letterbox check reads the file alongside Comskip too (keyframes only, ~30 s for half an hour).
         Task<IReadOnlyList<Letterbox.Sample>?>? letterbox = null;
         if (cfg.GiveBackLetterboxedShow
@@ -1441,6 +1466,26 @@ public sealed class DetectionManager : BackgroundService
             job.Stage = "saving";
         }
 
+        // Before the repeat-ad check, so it sees whole breaks; a slate has no ads to learn from.
+        double slated = 0;
+        if (slates is not null)
+        {
+            job.Stage = "slates";
+            if (await slates.ConfigureAwait(false) is { Count: > 0 } found)
+            {
+                var was = breaks;
+                breaks = Slate.Apply(breaks, found, out slated);
+                if (slated > 0)
+                {
+                    _logger.LogInformation(
+                        "Ad-break slates in {Path}: {Seconds:F0}s added to the breaks ({Was} → {Now})",
+                        item.Path, slated, Spans(was), Spans(breaks));
+                }
+            }
+
+            job.Stage = "saving";
+        }
+
         double repeatAdded = 0, repeatRemoved = 0;
         var learnedFrom = 0;
         if (fingerprint is not null)
@@ -1544,6 +1589,7 @@ public sealed class DetectionManager : BackgroundService
             {
                 ranComskip ? null : "From the scan that ran while it recorded",
                 letterboxed > 0 ? $"{Clock(letterboxed)} of letterboxed show given back" : null,
+                slated > 0 ? $"{Clock(slated)} of ad-break slate added" : null,
                 repeatAdded > 0 ? $"{Clock(repeatAdded)} of ads added" + (learnedFrom > 0 ? "" : " (heard in other shows)") : null,
                 repeatRemoved > 0 ? $"{Clock(repeatRemoved)} given back to the show" : null,
                 learnedFrom > 0 && (repeatAdded > 0 || repeatRemoved > 0) ? $"learned from {learnedFrom} hand-edited episode{(learnedFrom == 1 ? "" : "s")}" : null,

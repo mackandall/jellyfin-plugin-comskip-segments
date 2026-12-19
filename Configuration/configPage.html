@@ -371,6 +371,17 @@
                     </div>
 
                     <label class="checkboxContainer">
+                        <input id="DetectSlateBreaks" name="DetectSlateBreaks" type="checkbox" is="emby-checkbox" />
+                        <span>Mark ad-break slates as breaks</span>
+                    </label>
+                    <div class="fieldDescription">Some streams (TV Everywhere channels such as Food Network GO) replace the ads with a still picture saying the break is in progress, and no sound. Comskip doesn't see that as a break. After each scan the sound is checked for long silences (a few seconds for a half-hour recording), and a silence with a still picture is added to the breaks. A few seconds of show inside a slate don't split it.</div>
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="SlateMinSeconds">Shortest slate marked (seconds)</label>
+                        <input id="SlateMinSeconds" name="SlateMinSeconds" type="number" min="15" max="600" step="5" is="emby-input" />
+                        <div class="fieldDescription">Shorter silent stills stay in the show.</div>
+                    </div>
+
+                    <label class="checkboxContainer">
                         <input id="SnapBreakEdges" name="SnapBreakEdges" type="checkbox" is="emby-checkbox" />
                         <span>Put break edges on the junction's own picture</span>
                     </label>
@@ -618,6 +629,8 @@
                 page.querySelector("#SnapBreakEdges").checked = config.SnapBreakEdges !== false;
                 page.querySelector("#GiveBackLetterboxedShow").checked = config.GiveBackLetterboxedShow !== false;
                 page.querySelector("#LetterboxMinSeconds").value = config.LetterboxMinSeconds != null ? config.LetterboxMinSeconds : 120;
+                page.querySelector("#DetectSlateBreaks").checked = config.DetectSlateBreaks !== false;
+                page.querySelector("#SlateMinSeconds").value = config.SlateMinSeconds != null ? config.SlateMinSeconds : 30;
                 page.querySelector("#SnapBreakEdgesSeconds").value = config.SnapBreakEdgesSeconds != null ? config.SnapBreakEdgesSeconds : 0.5;
                 page.querySelector("#BlackKeyframeEdges").value = ["learn", "always", "off"].indexOf(config.BlackKeyframeEdges) >= 0 ? config.BlackKeyframeEdges : "learn";
                 page.querySelector("#CleanupWorkFiles").checked = !!config.CleanupWorkFiles;
@@ -1051,6 +1064,9 @@
                         config.GiveBackLetterboxedShow = page.querySelector("#GiveBackLetterboxedShow").checked;
                         var lbSeconds = parseFloat(page.querySelector("#LetterboxMinSeconds").value);
                         config.LetterboxMinSeconds = isNaN(lbSeconds) ? 120 : Math.min(600, Math.max(30, lbSeconds));
+                        config.DetectSlateBreaks = page.querySelector("#DetectSlateBreaks").checked;
+                        var slSeconds = parseFloat(page.querySelector("#SlateMinSeconds").value);
+                        config.SlateMinSeconds = isNaN(slSeconds) ? 30 : Math.min(600, Math.max(15, slSeconds));
                         var snapSeconds = parseFloat(page.querySelector("#SnapBreakEdgesSeconds").value);
                         config.SnapBreakEdgesSeconds = isNaN(snapSeconds) ? 0.5 : Math.min(2, Math.max(0.1, snapSeconds));
                         config.BlackKeyframeEdges = page.querySelector("#BlackKeyframeEdges").value;

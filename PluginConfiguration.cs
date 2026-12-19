@@ -239,6 +239,16 @@ public class PluginConfiguration : BasePluginConfiguration
     public double LetterboxMinSeconds { get; set; } = 120;
 
     /// <summary>
+    /// Mark ad-break slates as breaks (on by default): TV Everywhere streams replace the ads with a
+    /// still "commercial break in progress" picture and no sound, which Comskip doesn't see as a
+    /// break. See <see cref="Slate"/>.
+    /// </summary>
+    public bool DetectSlateBreaks { get; set; } = true;
+
+    /// <summary>The shortest silent, still stretch (seconds) marked with <see cref="DetectSlateBreaks"/>.</summary>
+    public double SlateMinSeconds { get; set; } = 30;
+
+    /// <summary>
     /// Put each break edge on the junction's own picture: the black frames between show and ad,
     /// or the nearest hard cut (on by default). See <see cref="EdgeSnap"/>.
     /// </summary>
