@@ -379,7 +379,9 @@ public sealed class DetectionManager : BackgroundService
     /// The breaks with the recording's early start (see <see cref="LeadIn"/>) marked as a break;
     /// the same list when it didn't start early, its start was trimmed, or its program start is known.
     /// </summary>
-    private async Task<IReadOnlyList<CommercialBreak>> LeadInAsync(BaseItem item, IReadOnlyList<CommercialBreak> breaks, CancellationToken ct, bool onKeyframes = false)
+    private async Task<IReadOnlyList<CommercialBreak>> LeadInAsync(
+        BaseItem item, IReadOnlyList<CommercialBreak> breaks, CancellationToken ct, bool onKeyframes = false,
+        bool findLate = false, IReadOnlyList<Slate.Run>? slates = null)
     {
         var path = item.Path!;
         if (Editing.TrimBackups.Find(path) is not null || _programStart.HasStart(item.Id)
@@ -398,6 +400,11 @@ public sealed class DetectionManager : BackgroundService
 
         try
         {
+            if (findLate && await LateStartAsync(item, encoder.EncoderPath, encoder.ProbePath, leadIn, breaks, slates ?? [], ct).ConfigureAwait(false) is { } late)
+            {
+                return late;
+            }
+
             var (from, to) = LeadIn.Window(leadIn);
             var runs = await EdgeSnap.BlackRunsAsync(encoder.EncoderPath, encoder.ProbePath, path, from, to, ct).ConfigureAwait(false);
             var end = LeadIn.End(runs, leadIn);
@@ -428,6 +435,48 @@ public sealed class DetectionManager : BackgroundService
             _logger.LogWarning(ex, "Early-start check failed for {Path}; keeping the breaks as they were", path);
             return breaks;
         }
+    }
+
+    /// <summary>
+    /// The breaks with the opening marked to where the program's rating mark comes up (see
+    /// <see cref="RatingIcon"/>), or the black just before it; null when no rating mark comes up.
+    /// When that's late on a recording with ad-break slates, the end is cut back too (see
+    /// <see cref="LeadIn.TrimTail"/>): a TV Everywhere stream runs behind the guide, so its program
+    /// runs past the recording's end. Other channels that start a program late (Adult Swim, after
+    /// promos) still end it on time.
+    /// </summary>
+    private async Task<IReadOnlyList<CommercialBreak>?> LateStartAsync(
+        BaseItem item, string ffmpeg, string ffprobe, double leadIn, IReadOnlyList<CommercialBreak> breaks, IReadOnlyList<Slate.Run> slates, CancellationToken ct)
+    {
+        var path = item.Path!;
+        var (from, to) = LeadIn.LateWindow(leadIn);
+        if (await RatingIcon.FindStartAsync(ffmpeg, path, from, to, ct).ConfigureAwait(false) is not { } start)
+        {
+            return null;
+        }
+
+        // A program that opens on a still logo shows its marks before the picture moves: a black
+        // just before is where it starts.
+        var blacks = await EdgeSnap.BlackRunsAsync(ffmpeg, ffprobe, path, Math.Max(0, start - RatingIcon.BlackBefore - 3), start + 1, ct).ConfigureAwait(false);
+        if (blacks.Where(r => r.End >= start - RatingIcon.BlackBefore && r.End <= start + 0.5).Select(r => (double?)r.End).LastOrDefault() is { } black)
+        {
+            start = black;
+        }
+
+        var was = Spans(breaks);
+        var result = LeadIn.Apply(breaks, start, out _);
+        var late = start - leadIn;
+        var trimmed = 0.0;
+        var fileSeconds = (item.RunTimeTicks ?? 0) / 1e7;
+        if (late >= LeadIn.LateMinSeconds && slates.Count > 0 && fileSeconds > 0 && LeadIn.LateEnd(start, leadIn, fileSeconds) is { } programEnd)
+        {
+            result = LeadIn.TrimTail(result, programEnd, fileSeconds, slates, out trimmed);
+        }
+
+        _logger.LogInformation(
+            "Program start of {Path} by its rating mark: {Start:F1}s ({Late:+0;-0}s from the schedule){Tail} ({Was} → {Now})",
+            path, start, late, trimmed > 0 ? $"; ran past the end, {trimmed:F0}s given back at the end" : string.Empty, was, Spans(result));
+        return result;
     }
 
     /// <summary>Jellyfin's Live TV pre- and post-padding in seconds (60/60 when it can't be read).</summary>
@@ -1468,11 +1517,13 @@ public sealed class DetectionManager : BackgroundService
 
         // Before the repeat-ad check, so it sees whole breaks; a slate has no ads to learn from.
         double slated = 0;
+        IReadOnlyList<Slate.Run> slateRuns = [];
         if (slates is not null)
         {
             job.Stage = "slates";
             if (await slates.ConfigureAwait(false) is { Count: > 0 } found)
             {
+                slateRuns = found;
                 var was = breaks;
                 breaks = Slate.Apply(breaks, found, out slated);
                 if (slated > 0)
@@ -1538,7 +1589,7 @@ public sealed class DetectionManager : BackgroundService
 
         if (cfg.MarkRecordingLeadIn && !audioTrimApplied)
         {
-            breaks = await LeadInAsync(item, breaks, ct, onKeys).ConfigureAwait(false);
+            breaks = await LeadInAsync(item, breaks, ct, onKeys, cfg.FindLateProgramStart, slateRuns).ConfigureAwait(false);
         }
 
         if (cfg.LearnEndCard)

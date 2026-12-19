@@ -89,6 +89,68 @@ public static partial class LeadIn
             .Select(r => (double?)r.End)
             .FirstOrDefault() ?? leadIn;
 
+    /// <summary>A program starting this much later than scheduled runs that much past its scheduled end.</summary>
+    public const double LateMinSeconds = 30;
+
+    /// <summary>How late a stream may run behind the guide (Food Network GO: 1½–3 minutes).</summary>
+    private const double LateStreamSeconds = 240;
+
+    /// <summary>The stretch the program's rating mark is looked for in (see <see cref="RatingIcon"/>).</summary>
+    public static (double From, double To) LateWindow(double leadIn) => (Math.Max(0, leadIn - EarlySeconds), leadIn + LateStreamSeconds);
+
+    /// <summary>
+    /// For a program that started <paramref name="start"/> s into a file of <paramref name="fileSeconds"/>
+    /// that began <paramref name="leadIn"/> s before its scheduled start: where it ends, its scheduled
+    /// length (whole half hours) after its real start; null when the length can't be told.
+    /// </summary>
+    public static double? LateEnd(double start, double leadIn, double fileSeconds)
+    {
+        var scheduled = Math.Round((fileSeconds - leadIn) / HalfHour) * HalfHour;
+        return scheduled >= HalfHour ? start + scheduled : null;
+    }
+
+    /// <summary>
+    /// The breaks with the last one, when it runs to the end of the file, cut back to start no
+    /// earlier than <paramref name="programEnd"/> (dropped when that's at the end): the program ran
+    /// past where the recording stopped. A break mostly on <paramref name="slates"/> is a real ad break and stays.
+    /// </summary>
+    public static IReadOnlyList<CommercialBreak> TrimTail(
+        IReadOnlyList<CommercialBreak> breaks, double programEnd, double fileSeconds, IReadOnlyList<Slate.Run> slates, out double removed)
+    {
+        removed = 0;
+        var sorted = breaks.OrderBy(b => b.StartTicks).ToList();
+        if (sorted.Count == 0)
+        {
+            return breaks;
+        }
+
+        var last = sorted[^1];
+        double start = last.StartTicks / 1e7, end = last.EndTicks / 1e7;
+        if (end < fileSeconds - 2 || start >= programEnd)
+        {
+            return breaks;
+        }
+
+        var onSlate = slates.Sum(s => Math.Max(0, Math.Min(s.End, end) - Math.Max(s.Start, start)));
+        if (onSlate >= (end - start) / 2)
+        {
+            return breaks;
+        }
+
+        sorted.RemoveAt(sorted.Count - 1);
+        if (programEnd < fileSeconds - 1)
+        {
+            sorted.Add(new CommercialBreak((long)(programEnd * TimeSpan.TicksPerSecond), last.EndTicks));
+            removed = programEnd - start;
+        }
+        else
+        {
+            removed = end - start;
+        }
+
+        return sorted;
+    }
+
     /// <summary>The stretch the black is looked for in.</summary>
     public static (double From, double To) Window(double leadIn) => (Math.Max(0, leadIn - EarlySeconds - 3), leadIn + LateSeconds + 3);
 

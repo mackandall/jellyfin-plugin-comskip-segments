@@ -480,6 +480,12 @@
                     <div class="fieldDescription">Recordings start before the program (Jellyfin's Live TV pre-padding, a minute by default), so they open with the end of whatever aired before. Comskip takes that for show. This marks from the start of the file to the first black at the program's scheduled start, and joins a Comskip break that begins there. How early a recording started is noted from its timer while it records; for older recordings it's only known when the length is a whole number of half hours plus the paddings, or the file name has the start time. A channel that runs a promo after the scheduled start keeps the promo outside the break.</div>
 
                     <label class="checkboxContainer">
+                        <input id="FindLateProgramStart" name="FindLateProgramStart" type="checkbox" is="emby-checkbox" />
+                        <span>Find a late program start by its rating mark</span>
+                    </label>
+                    <div class="fieldDescription">With the setting above: up to 4 minutes after the scheduled start, look for the TV rating (top left) and the caption mark (top right) that come up together for several seconds when a program begins, and start the program there. Streams such as Food Network GO run 1½–3 minutes behind the guide with no black between programs, so the recording opens with the previous episode's last minutes and stops before its own episode ends: when the program starts late on a recording with ad-break slates (such a stream), a break Comskip marked to the end of the file is cut back to where the program really ends. Channels that start a show late after promos still end it on time, so their ends are left alone. Adds about 10 seconds to a scan.</div>
+
+                    <label class="checkboxContainer">
                         <input id="LearnEndCard" name="LearnEndCard" type="checkbox" is="emby-checkbox" />
                         <span>Learn the end-of-show card from my edits</span>
                     </label>
@@ -643,6 +649,7 @@
                 page.querySelector("#RepeatAdUseBreakPattern").checked = config.RepeatAdUseBreakPattern !== false;
                 page.querySelector("#MarkSilentOpening").checked = config.MarkSilentOpening !== false;
                 page.querySelector("#MarkRecordingLeadIn").checked = config.MarkRecordingLeadIn !== false;
+                page.querySelector("#FindLateProgramStart").checked = config.FindLateProgramStart !== false;
                 page.querySelector("#LearnEndCard").checked = config.LearnEndCard !== false;
                 loadRepeatAdStatus(page);
                 page.querySelector("#BadgeCardStyle").value = config.BadgeCardStyle || "icon";
@@ -1080,6 +1087,7 @@
                         config.RepeatAdUseBreakPattern = page.querySelector("#RepeatAdUseBreakPattern").checked;
                         config.MarkSilentOpening = page.querySelector("#MarkSilentOpening").checked;
                         config.MarkRecordingLeadIn = page.querySelector("#MarkRecordingLeadIn").checked;
+                        config.FindLateProgramStart = page.querySelector("#FindLateProgramStart").checked;
                         config.LearnEndCard = page.querySelector("#LearnEndCard").checked;
                         config.BadgeCardStyle = page.querySelector("#BadgeCardStyle").value;
                         config.BadgeGuideStyle = page.querySelector("#BadgeGuideStyle").value;

@@ -338,6 +338,15 @@ public class PluginConfiguration : BasePluginConfiguration
     public bool MarkRecordingLeadIn { get; set; } = true;
 
     /// <summary>
+    /// With <see cref="MarkRecordingLeadIn"/>: find where the program starts by the rating and
+    /// caption marks networks show at a program's start, up to 4 minutes after its scheduled start
+    /// (TV Everywhere streams run behind the guide). On a recording with ad-break slates (a TV
+    /// Everywhere stream) a program found starting late also runs past the end of the file, so a
+    /// break Comskip marked to the end is cut back. See <see cref="RatingIcon"/>.
+    /// </summary>
+    public bool FindLateProgramStart { get; set; } = true;
+
+    /// <summary>
     /// Master switch for the audio-format trim feature. Some broadcast recordings open
     /// (and/or close) with a different audio channel layout than the movie itself — e.g. a
     /// network preview/bumper block in 2.0 stereo before a movie broadcast in 5.1, or a few
