@@ -1,7 +1,7 @@
 """Closed-caption-style SRT for a recording with faster-whisper (the plugin's AI captions).
 
 Lines are built from word timings, broadcast style: at most two lines of 42 characters,
-up to 6 s on screen, split at sentence ends and pauses.
+up to 6 s on screen, one sentence a caption, split at pauses too.
 
   caption_srt.py AUDIO.wav OUT.srt [--model M] [--language xx|auto] [--edl BREAKS.edl] [--threads N]
   caption_srt.py --download MODEL
@@ -21,6 +21,11 @@ MAX_CUE = 6.0      # seconds a caption stays up at most
 GAP = 0.7          # a pause this long starts a new caption
 MIN_CUE = 1.0      # shortest time a caption stays up (if the next allows)
 RATE = 16000
+# Whisper (large-v3-turbo especially) drops into stretches of no punctuation and no capitals;
+# a punctuated start keeps it writing sentences (Get Jiro! pilot: 82 of 208 captions had none).
+PROMPT = "Hello, everyone. Welcome back! Did you see it? Yes, I did."
+# Ends no sentence.
+ABBREVIATIONS = {"mr.", "mrs.", "ms.", "dr.", "st.", "jr.", "sr.", "vs.", "etc.", "lt.", "sgt.", "capt.", "prof."}
 
 
 def ts(t):
@@ -55,7 +60,9 @@ def captions(words):
             too_long = len(text) > 2 * LINE - 4
             too_slow = w[1] - cue[0][0] > MAX_CUE
             pause = w[0] - cue[-1][1] > GAP
-            sentence = cue[-1][2][-1:] in ".?!" and len(" ".join(x[2] for x in cue)) > LINE / 2
+            # One sentence a caption: in dialogue the next sentence is often another speaker's.
+            last = cue[-1][2]
+            sentence = last[-1:] in ".?!" and last.lower() not in ABBREVIATIONS
             if too_long or too_slow or pause or sentence:
                 yield cue
                 cue = []
@@ -118,6 +125,7 @@ def main():
         beam_size=5,
         word_timestamps=True,
         condition_on_previous_text=False,
+        initial_prompt=PROMPT,
     )
     print(f"LANGUAGE {info.language}", flush=True)
 
