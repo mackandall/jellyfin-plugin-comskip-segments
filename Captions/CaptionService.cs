@@ -444,7 +444,12 @@ public sealed class CaptionService : IHostedService, IDisposable
 
         var ours = TryGet(item.Id, out var before) ? before.Srt : null;
         var encoder = _services.GetRequiredService<IMediaEncoder>();
-        var why = HasCaptions(item, path, ours) ?? await HasClosedCaptionsAsync(encoder.EncoderPath, path, item.RunTimeTicks, ct).ConfigureAwait(false);
+        var why = HasCaptions(item, path, ours);
+        if (why is null && !(cfg.AiCaptionsBesideLiveCaptions && await HasLiveAiCaptionsAsync(encoder.ProbePath, path, ct).ConfigureAwait(false)))
+        {
+            why = await HasClosedCaptionsAsync(encoder.EncoderPath, path, item.RunTimeTicks, ct).ConfigureAwait(false);
+        }
+
         if (why is not null)
         {
             Record(item.Id, StatusHasCaptions, why, null, null, Length(path), name);
@@ -574,6 +579,32 @@ public sealed class CaptionService : IHostedService, IDisposable
         }
 
         return null;
+    }
+
+    /// <summary>The stream provider magewell2ts names when it writes live AI captions into the video.</summary>
+    internal const string LiveCaptionsProvider = "magewell2ts captions";
+
+    /// <summary>
+    /// Whether the recording came from a BroadcastHub capture that writes live AI captions:
+    /// magewell2ts names itself as the provider then (HDMI carries no broadcast captions, so
+    /// whatever captions it has are speech recognition's, a few seconds late).
+    /// </summary>
+    private async Task<bool> HasLiveAiCaptionsAsync(string ffprobe, string path, CancellationToken ct)
+    {
+        var found = false;
+        await RunAsync(ffprobe, new[] { "-v", "error", "-show_entries", "program_tags=service_provider:format_tags=service_provider", "-of", "default=noprint_wrappers=1:nokey=1", path }, TimeSpan.FromMinutes(1), line =>
+        {
+            if (line.Trim().Equals(LiveCaptionsProvider, StringComparison.Ordinal))
+            {
+                found = true;
+            }
+        }, ct).ConfigureAwait(false);
+        if (found)
+        {
+            _logger.LogInformation("{Path} has BroadcastHub's live AI captions; writing captions beside them", path);
+        }
+
+        return found;
     }
 
     /// <summary>

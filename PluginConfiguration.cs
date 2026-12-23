@@ -531,6 +531,13 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Channels (name or number, one a line, * and ? wildcards) that never get AI captions.</summary>
     public string AiCaptionChannelBlockList { get; set; } = string.Empty;
 
+    /// <summary>
+    /// Write captions for recordings whose closed captions are BroadcastHub's live AI captions
+    /// (magewell2ts marks those streams): the written ones are more accurate and on time, and
+    /// sit beside the live ones as a second track.
+    /// </summary>
+    public bool AiCaptionsBesideLiveCaptions { get; set; } = true;
+
     private string _aiCaptionLanguage = "en";
     private string _aiCaptionPythonPath = string.Empty;
 }
