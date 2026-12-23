@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/mackandall/jellyfin-plugin-comskip-segments/main/icon.png",
     "versions": [
       {
+        "version": "1.4.0.0",
+        "changelog": "AI captions (Whisper, optional): .srt captions for recordings that have none, written after Comskip without the breaks. Install Whisper button, Write captions in item menus, Caption older recordings, captions badge beside the scissors, optional caption engine address (e.g. Whisper on an Intel Arc), settings for BroadcastHub's live AI captions.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/mackandall/jellyfin-plugin-comskip-segments/releases/download/v1.4.0.0/jellyfin-plugin-comskip-segments_1.4.0.0.zip",
+        "checksum": "b81f288442e5a8476c8fd4bf202d7dff",
+        "timestamp": "2026-12-23T19:42:44.0000000Z"
+      },
+      {
         "version": "1.3.12.0",
         "changelog": "Live breaks: while a recording is in progress, the breaks Comskip finds can be stored as segments as soon as they're found (new setting, off by default), and the live scan's result is kept when the recording ends instead of scanning again. Option to keep Comskip's frame data so a recording can be replayed; recordings on a share that didn't mount are no longer treated as deleted. Libraries that turn the provider off are left alone, and Comskip's run-mode keys are set over any comskip.ini. Better breaks: edges on fully black pictures, breaks far longer than the show's are trimmed, very short breaks get a second look, ad-break slates ('Commercial break in progress') are marked as breaks, and a late program start is found from its rating and caption marks. New badge for recordings whose commercials were cut out. Thanks to kontell (PRs #7–#12).",
         "targetAbi": "12.0.0.0",
