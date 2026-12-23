@@ -6,7 +6,12 @@ ARG COMSKIP_REF=master
 RUN apk add --no-cache build-base autoconf automake libtool pkgconf git nasm wget tar xz linux-headers
 WORKDIR /src
 RUN wget -q https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz && tar xf ffmpeg-${FFMPEG_VERSION}.tar.xz \
- && cd ffmpeg-${FFMPEG_VERSION} && ./configure --prefix=/usr/local --enable-static --disable-shared \
+ && cd ffmpeg-${FFMPEG_VERSION} \
+ # ffmpeg 6.1's HEVC decoder passes the closed-caption (A53) side data a NULL avctx and crashes
+ # on HEVC with CEA-608 captions (BroadcastHub's live captions, 2026-12-23): guard it.
+ && grep -q 'avctx->properties |= FF_CODEC_PROPERTY_CLOSED_CAPTIONS' libavcodec/h2645_sei.c \
+ && sed -i 's/avctx->properties |= FF_CODEC_PROPERTY_CLOSED_CAPTIONS/if (avctx) avctx->properties |= FF_CODEC_PROPERTY_CLOSED_CAPTIONS/' libavcodec/h2645_sei.c \
+ && ./configure --prefix=/usr/local --enable-static --disable-shared \
     --disable-programs --disable-doc --disable-network --disable-autodetect --disable-everything \
     --enable-protocol=file,pipe \
     --enable-demuxer=mpegts,mpegps,mpegvideo,matroska,mov,h264,hevc,avi,wtv,flv \

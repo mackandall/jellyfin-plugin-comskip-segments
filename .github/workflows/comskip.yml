@@ -16,6 +16,8 @@ permissions:
 env:
   COMSKIP_REF: ${{ inputs.comskip_ref || 'a140b6a' }}
   FFMPEG_VERSION: 6.1.2
+  # Raised when comskip/Dockerfile changes the build (r2: HEVC caption crash fix): a new tag.
+  RECIPE: r2
 
 jobs:
   build:
@@ -64,7 +66,7 @@ jobs:
         run: |
           cd dist
           version=$(cat comskip-version.txt); commit=$(cat comskip-commit.txt)
-          tag="comskip-${version}-${commit}"
+          tag="comskip-${version}-${commit}-${RECIPE}"
           cat > notes.md <<NOTES
           Self-contained Linux builds of **Comskip ${version}** for the plugin's *Install Comskip* button.
 
@@ -76,7 +78,7 @@ jobs:
           Each has a \`.sha256\`. Comskip's former donator features (H.264/HEVC, multi-threading) are included.
 
           **Source (GPL-2.0):** Comskip https://github.com/erikkaashoek/Comskip/tree/${commit},
-          built with ffmpeg ${FFMPEG_VERSION} (LGPL, https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz, only the decoders
+          built with ffmpeg ${FFMPEG_VERSION} (LGPL, patched: no crash on HEVC with closed captions; https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz, only the decoders
           and formats Comskip reads) and argtable2 2.13 (LGPL, https://argtable.sourceforge.io/), statically linked.
           Build recipe: \`comskip/Dockerfile\` in this repository.
           NOTES
