@@ -71,6 +71,60 @@ def captions(words):
         yield cue
 
 
+SPEAKER_MIN = 0.8   # seconds of speech needed to judge a voice
+SPEAKER_SAME = 0.35  # voice likeness (cosine) below this: another speaker
+
+
+def mark_speakers(cues, samples, model, threshold, threads):
+    """Dialogue dashes, broadcast style: a caption starting a new speaker's sentence gets
+    "- ", and two short lines of different speakers close together share one caption.
+    Voices are told apart (not named) by a speaker-embedding model through sherpa-onnx;
+    each sentence long enough to judge is compared with the last one that was."""
+    import numpy as np
+    import sherpa_onnx
+
+    ext = sherpa_onnx.SpeakerEmbeddingExtractor(
+        sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=model, num_threads=max(1, threads)))
+
+    def voice(a, b):
+        st = ext.create_stream()
+        st.accept_waveform(RATE, samples[int(a * RATE):int(b * RATE)])
+        st.input_finished()
+        if not ext.is_ready(st):
+            return None
+        e = np.array(ext.compute(st))
+        n = np.linalg.norm(e)
+        return e / n if n else None
+
+    # Which captions start a sentence (a caption cut by length or a pause continues one).
+    starts = [i == 0 or cues[i - 1][2].rstrip()[-1:] in ".?!" for i in range(len(cues))]
+    changed = [False] * len(cues)
+    last = None
+    for i, (a, b, _) in enumerate(cues):
+        if b - a < SPEAKER_MIN:
+            continue
+        e = voice(a, b)
+        if e is None:
+            continue
+        if last is not None and starts[i] and float(e @ last) < threshold:
+            changed[i] = True
+        last = e
+
+    out = []
+    i = 0
+    while i < len(cues):
+        a, b, t = cues[i]
+        if (i + 1 < len(cues) and changed[i + 1] and starts[i]
+                and len(t) <= LINE - 2 and len(cues[i + 1][2]) <= LINE - 2
+                and cues[i + 1][0] - b < 1.0):
+            out.append([a, cues[i + 1][1], f"- {t}\n- {cues[i + 1][2]}", True])
+            i += 2
+            continue
+        out.append([a, b, ("- " + t) if changed[i] else t, False])
+        i += 1
+    return out
+
+
 def read_edl(path):
     breaks = []
     if not path:
@@ -95,6 +149,8 @@ def main():
     p.add_argument("--edl")
     p.add_argument("--threads", type=int, default=8)
     p.add_argument("--download")
+    p.add_argument("--speakers", help="speaker-embedding model (.onnx): dashes at speaker changes")
+    p.add_argument("--speaker-threshold", type=float, default=SPEAKER_SAME)
     a = p.parse_args()
 
     from faster_whisper import WhisperModel
@@ -125,7 +181,9 @@ def main():
         beam_size=5,
         word_timestamps=True,
         condition_on_previous_text=False,
-        initial_prompt=PROMPT,
+        # As hotwords, not initial_prompt: an initial prompt only reaches the first 30 s
+        # window when condition_on_previous_text is off; hotwords reach every window.
+        hotwords=PROMPT,
     )
     print(f"LANGUAGE {info.language}", flush=True)
 
@@ -135,14 +193,22 @@ def main():
         for w in seg.words or []:
             t = w.word.strip()
             if t and not any(b0 <= w.start < b1 for b0, b1 in breaks):
-                words.append((w.start, w.end, t))
+                if words and not w.word[:1].isspace() and w.start - words[-1][1] < 0.3:
+                    # A piece of the word before ("three" "-ring"): no space between them.
+                    words[-1] = (words[-1][0], w.end, words[-1][2] + t)
+                else:
+                    words.append((w.start, w.end, t))
         if seg.end - last >= 30:
             last = seg.end
             print(f"PROGRESS {seg.end:.0f} {total:.0f}", flush=True)
 
-    cues = []
-    for c in captions(words):
-        cues.append([c[0][0], c[-1][1], wrap(" ".join(x[2] for x in c))])
+    cues = [[c[0][0], c[-1][1], " ".join(x[2] for x in c)] for c in captions(words)]
+    if a.speakers:
+        cues = [[s, e, t if pair else wrap(t)] for s, e, t, pair in
+                mark_speakers(cues, samples, a.speakers, a.speaker_threshold, a.threads)]
+        print(f"SPEAKERS {sum(1 for c in cues if c[2].startswith('- '))}", flush=True)
+    else:
+        cues = [[s, e, wrap(t)] for s, e, t in cues]
     # Hold short captions a little longer, never over the next one.
     for i, c in enumerate(cues):
         nxt = cues[i + 1][0] if i + 1 < len(cues) else c[1] + MIN_CUE
