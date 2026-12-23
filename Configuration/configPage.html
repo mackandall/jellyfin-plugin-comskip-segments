@@ -257,7 +257,16 @@
                     <button id="CaptionRunBtn" type="button" is="emby-button" class="raised block" style="margin-top:0.5em;">
                         <span>Write captions for this recording</span>
                     </button>
-                    <div class="fieldDescription">Ignores the channel list above; a recording that has captions of its own is still left alone.</div>
+                    <div class="fieldDescription">Ignores the channel list above; a recording that has captions of its own is still left alone. A show's or recording's "…" menu (web and JDVR) has <b>Write captions</b> too.</div>
+
+                    <button id="CaptionBacklogBtn" type="button" is="emby-button" class="raised block" style="margin-top:1em;">
+                        <span id="CaptionBacklogLabel">Caption older recordings…</span>
+                    </button>
+                    <button id="CaptionBacklogClearBtn" type="button" is="emby-button" class="raised block" style="display:none;">
+                        <span>Take the older recordings out of the queue</span>
+                    </button>
+                    <div id="CaptionBacklogResult" class="fieldDescription" style="white-space:pre-line;"></div>
+                    <div class="fieldDescription">Recordings in the recordings folder from before AI captions were on. The first press counts them; the second queues them, newest first. New recordings always go ahead of them. Archived recordings elsewhere: use a show's "…" menu.</div>
                     <div id="CaptionQueue" class="fieldDescription" style="margin-top:0.8em;white-space:pre-line;"></div>
                 </div>
 
@@ -868,7 +877,9 @@
                 ApiClient.ajax({ type: "GET", url: ApiClient.getUrl("ComskipSegments/Captions/Status"), dataType: "json" }).then(function (r) {
                     var lines = [];
                     if (r.Running) { lines.push("Now: " + r.Running.Name + " \u2014 " + r.Running.Stage + (r.Running.Percent ? " " + r.Running.Percent + "%" : "")); }
-                    if (r.Waiting.length) { lines.push(r.Waiting.length + " waiting."); }
+                    var older = r.Waiting.filter(function (e) { return e.Backlog; }).length;
+                    if (r.Waiting.length) { lines.push(r.Waiting.length + " waiting" + (older ? " (" + older + " older recordings)" : "") + "."); }
+                    page.querySelector("#CaptionBacklogClearBtn").style.display = older ? "" : "none";
                     var words = { "written": "\u2713 captions written", "has-captions": "has its own captions", "skipped": "skipped", "failed": "\u2717 failed" };
                     if (r.Recent.length) {
                         lines.push("Recent:");
@@ -896,6 +907,31 @@
                     out.textContent = r.Message;
                     showWhisper(page);
                 }).catch(function () { out.textContent = "Installing Whisper failed (the server didn't answer)."; });
+            });
+
+            var backlogArmed = false;
+            document.querySelector("#CaptionBacklogBtn").addEventListener("click", function () {
+                var page = document.querySelector("#ComskipSegmentsConfigPage");
+                var out = page.querySelector("#CaptionBacklogResult");
+                var label = page.querySelector("#CaptionBacklogLabel");
+                var btn = this;
+                btn.disabled = true;
+                out.textContent = backlogArmed ? "Queueing..." : "Counting...";
+                ApiClient.ajax({ type: "POST", url: ApiClient.getUrl("ComskipSegments/Captions/Backlog", { dryRun: !backlogArmed }), dataType: "json" }).then(function (r) {
+                    btn.disabled = false;
+                    out.textContent = r.Message;
+                    backlogArmed = !r.Queued && r.Count > 0;
+                    label.textContent = backlogArmed ? "Queue " + r.Count + " recordings for captions" : "Caption older recordings\u2026";
+                    if (r.Queued) { showCaptionQueue(page); }
+                }).catch(function () { btn.disabled = false; out.textContent = "The server didn't answer."; });
+            });
+
+            document.querySelector("#CaptionBacklogClearBtn").addEventListener("click", function () {
+                var page = document.querySelector("#ComskipSegmentsConfigPage");
+                ApiClient.ajax({ type: "DELETE", url: ApiClient.getUrl("ComskipSegments/Captions/Backlog"), dataType: "json" }).then(function (r) {
+                    page.querySelector("#CaptionBacklogResult").textContent = r.Message;
+                    showCaptionQueue(page);
+                });
             });
 
             document.querySelector("#CaptionRunBtn").addEventListener("click", function () {

@@ -248,6 +248,55 @@
     });
   }
 
+  // AI captions (Whisper): one recording's state, and Write captions for it or a whole show.
+  function captionStatus(itemId) {
+    var apiClient = window.ApiClient;
+    return apiClient.ajax({
+      type: 'GET',
+      url: apiClient.getUrl('ComskipSegments/Captions/Item/' + itemId),
+      dataType: 'json'
+    }).catch(function () { return null; });
+  }
+
+  function runWriteCaptions(itemId, button) {
+    var apiClient = window.ApiClient;
+    button.disabled = true;
+    apiClient.ajax({
+      type: 'POST',
+      url: apiClient.getUrl('ComskipSegments/Captions/Run/' + itemId),
+      dataType: 'json'
+    }).then(function (r) {
+      notify((r && r.Message) || 'Queued for captions.');
+    }).catch(function (err) {
+      failureMessage(err, 'Could not queue it for captions.').then(notify);
+    });
+  }
+
+  function captionEntries(status, folder) {
+    if (!status || !status.Installed) {
+      return [];
+    }
+    if (folder) {
+      if (folder.count === 0) {
+        return [];
+      }
+      var noun = folder.type === 'Series' || folder.type === 'Season' ? 'episodes' : 'videos';
+      return [{ dataId: 'comskip-captions', icon: 'closed_caption', label: folder.count === 1 ? 'Write captions' : 'Write captions (those of the ' + folder.count + ' ' + noun + ' without)', run: runWriteCaptions }];
+    }
+    switch (status.State) {
+      case 'running':
+        return [{ dataId: 'comskip-captions', icon: 'closed_caption', label: 'Writing captions\u2026' + (status.Percent ? ' ' + status.Percent + '%' : ''), disabled: true }];
+      case 'queued':
+        return [{ dataId: 'comskip-captions', icon: 'closed_caption', label: 'Waiting to write captions', disabled: true }];
+      case 'has-captions':
+        return []; // its own captions (CC or a subtitle file) are already there
+      case 'written':
+        return [{ dataId: 'comskip-captions', icon: 'closed_caption', label: 'Write captions again', run: runWriteCaptions }];
+      default:
+        return [{ dataId: 'comskip-captions', icon: 'closed_caption', label: 'Write captions', run: runWriteCaptions }];
+    }
+  }
+
   function buildMenuItem(dataId, iconName, label, onClick) {
     var button = document.createElement('button');
     button.setAttribute('is', 'emby-button');
@@ -481,12 +530,13 @@
       if (!canEdit) {
         return null;
       }
-      return folderInfo(itemId).then(function (folder) {
+      return Promise.all([folderInfo(itemId), captionStatus(itemId)]).then(function (fc) {
+        var folder = fc[0];
         if (folder) {
-          return folderEntries(folder);
+          return folderEntries(folder).concat(captionEntries(fc[1], folder));
         }
         return Promise.all([comskipStatus(itemId), cutFor(itemId), programStartStatus(itemId)]).then(function (r) {
-          return r[1] ? cuttingEntries(r[1]) : [commercialsEntry(r[0])].concat(MENU_ITEMS.slice(1), programStartEntries(r[2]));
+          return r[1] ? cuttingEntries(r[1]) : [commercialsEntry(r[0])].concat(MENU_ITEMS.slice(1), programStartEntries(r[2]), captionEntries(fc[1], null));
         });
       });
     }).then(function (entries) {

@@ -72,7 +72,15 @@ public sealed class CaptionService : IHostedService, IDisposable
     }
 
     /// <summary>A recording waiting for captions; not before <see cref="NotBeforeUtc"/>.</summary>
-    public sealed record Entry(Guid ItemId, bool Force, DateTime AddedUtc, DateTime NotBeforeUtc, string Reason);
+    /// <param name="Backlog">An older recording from "Caption older recordings": new recordings go first.</param>
+    /// <param name="Redo">Asked for again: AI captions it already has are written anew.</param>
+    public sealed record Entry(Guid ItemId, bool Force, DateTime AddedUtc, DateTime NotBeforeUtc, string Reason, bool Backlog = false, bool Redo = false);
+
+    /// <summary>A recording's captions for the apps' menus: none, queued, running, written, has-captions, skipped or failed.</summary>
+    public sealed record ItemStatus(string State, int Percent, string Message, bool Installed);
+
+    /// <summary>"Caption older recordings": how many, how many hours of them, roughly how long it takes.</summary>
+    public sealed record BacklogInfo(int Count, double Hours, double EstimatedHours, bool Queued, string Message);
 
     /// <summary>What happened to a recording's captions.</summary>
     public sealed record CaptionRecord(string Status, string Message, string? Srt, string? Language, long MediaLength, DateTime UpdatedUtc, string? Name);
@@ -139,18 +147,27 @@ public sealed class CaptionService : IHostedService, IDisposable
     /// Queues a recording. Automatic (not <paramref name="force"/>): only when AI captions are on
     /// and it hasn't had its turn yet (written for this same file, or found to have captions).
     /// </summary>
-    public bool Enqueue(Guid itemId, bool force, string reason)
+    /// <param name="force">Asked for by hand: runs while AI captions are off, and past the channel list.</param>
+    /// <param name="redo">Written again even when it already had its turn (a single recording asked for by name).</param>
+    /// <param name="backlog">From "Caption older recordings": after every new recording.</param>
+    public bool Enqueue(Guid itemId, bool force, string reason, bool redo = false, bool backlog = false)
     {
         var cfg = Config;
-        if (!force && !cfg.EnableAiCaptions)
+        if (!force && !backlog && !cfg.EnableAiCaptions)
+        {
+            return false;
+        }
+
+        // A live TV buffer nobody kept is deleted in a few hours: no captions (as Comskip passes it
+        // by). Nothing is recorded, so it gets its turn if it's kept.
+        if (!force && LiveBuffers.IsUnkept(_library.GetItemById(itemId)?.Path))
         {
             return false;
         }
 
         lock (_lock)
         {
-            if (!force && _records.TryGetValue(itemId, out var done) && done.Status != StatusFailed
-                && (_library.GetItemById(itemId)?.Path is not { } path || Length(path) == done.MediaLength))
+            if (!redo && HadTurn(itemId))
             {
                 return false;
             }
@@ -160,13 +177,126 @@ public sealed class CaptionService : IHostedService, IDisposable
                 return true;
             }
 
-            _queue.Add(new Entry(itemId, force, DateTime.UtcNow, DateTime.UtcNow + (force ? TimeSpan.Zero : FirstWait), reason));
+            _queue.Add(new Entry(itemId, force, DateTime.UtcNow, DateTime.UtcNow + (force || backlog ? TimeSpan.Zero : FirstWait), reason, backlog, redo));
             SaveQueue();
         }
 
         _wake.Release();
         return true;
     }
+
+    /// <summary>Queues every recording under a show, season or folder that hasn't had its turn; returns how many.</summary>
+    public int EnqueueAll(IEnumerable<BaseItem> videos, string reason)
+    {
+        var n = 0;
+        foreach (var v in videos)
+        {
+            if (Enqueue(v.Id, force: true, reason))
+            {
+                n++;
+            }
+        }
+
+        return n;
+    }
+
+    /// <summary>
+    /// "Caption older recordings": the recordings in the recordings folder that haven't had their
+    /// turn and have no subtitle file beside them. Counted only, or (not <paramref name="dryRun"/>)
+    /// queued newest first, behind new recordings. The rest of the checks (CC in the video) happen
+    /// at each one's turn, so some of them will turn out to need nothing.
+    /// </summary>
+    public BacklogInfo Backlog(bool dryRun)
+    {
+        var videos = _library.GetItemList(new InternalItemsQuery
+            {
+                IncludeItemTypes = new[] { Jellyfin.Data.Enums.BaseItemKind.Episode, Jellyfin.Data.Enums.BaseItemKind.Movie, Jellyfin.Data.Enums.BaseItemKind.Video },
+                MediaTypes = new[] { Jellyfin.Data.Enums.MediaType.Video },
+                Recursive = true,
+                IsVirtualItem = false
+            })
+            .Where(i => i.Path is not null && DetectionManager.IsInAutoScope(i.Path))
+            .Where(i => !HadTurn(i.Id) && File.Exists(i.Path) && !SrtFile.SubtitlesBeside(i.Path!).Any())
+            .OrderByDescending(i => i.DateCreated)
+            .ToList();
+        var hours = videos.Sum(v => (v.RunTimeTicks ?? 0) / 36e9);
+        var estimate = hours / Speed(Config);
+        if (dryRun || videos.Count == 0)
+        {
+            return new BacklogInfo(videos.Count, hours, estimate, false, videos.Count == 0
+                ? "Every recording in the recordings folder has had its turn."
+                : $"{videos.Count} recordings ({hours:F0} hours) have no captions file. Writing them takes about {estimate:F0} hours of processor time; ones with CC in the video are found and skipped at their turn. Press again to queue them.");
+        }
+
+        // Newest first: each one's added time is a tick older than the one before.
+        var now = DateTime.UtcNow;
+        lock (_lock)
+        {
+            for (var i = 0; i < videos.Count; i++)
+            {
+                if (!_queue.Any(e => e.ItemId == videos[i].Id))
+                {
+                    _queue.Add(new Entry(videos[i].Id, false, now.AddTicks(i), now, "older recording", Backlog: true));
+                }
+            }
+
+            SaveQueue();
+        }
+
+        _wake.Release();
+        _logger.LogInformation("AI captions: queued {Count} older recordings ({Hours:F0} h)", videos.Count, hours);
+        return new BacklogInfo(videos.Count, hours, estimate, true, $"Queued {videos.Count} recordings, newest first, behind any new ones. About {estimate:F0} hours of processor time.");
+    }
+
+    /// <summary>Takes the older recordings back out of the queue.</summary>
+    public int ClearBacklog()
+    {
+        lock (_lock)
+        {
+            var n = _queue.RemoveAll(e => e.Backlog);
+            SaveQueue();
+            return n;
+        }
+    }
+
+    public ItemStatus StatusOf(Guid itemId)
+    {
+        var installed = WhisperInstaller.IsInstalled(Config);
+        lock (_lock)
+        {
+            if (_running is { } r && r.ItemId == itemId)
+            {
+                return new ItemStatus("running", r.Percent, r.Stage, installed);
+            }
+
+            if (_queue.Any(e => e.ItemId == itemId))
+            {
+                return new ItemStatus("queued", 0, "Waiting its turn", installed);
+            }
+
+            if (_records.TryGetValue(itemId, out var rec))
+            {
+                // Written for a file since replaced (a re-record): as good as none.
+                var current = _library.GetItemById(itemId)?.Path is not { } p || Length(p) == rec.MediaLength;
+                return new ItemStatus(current || rec.Status == StatusFailed ? rec.Status : "none", 0, rec.Message, installed);
+            }
+
+            return new ItemStatus("none", 0, string.Empty, installed);
+        }
+    }
+
+    // Had its turn: written or found to need none, for this same file. A failure gets another go.
+    private bool HadTurn(Guid itemId)
+    {
+        lock (_lock)
+        {
+            return _records.TryGetValue(itemId, out var done) && done.Status != StatusFailed
+                && (_library.GetItemById(itemId)?.Path is not { } path || Length(path) == done.MediaLength);
+        }
+    }
+
+    // Times real time, from what this server has done: 8 threads of an i5-13600K manage ~6–10x.
+    private static double Speed(PluginConfiguration cfg) => Math.Clamp(cfg.AiCaptionThreads, 1, Environment.ProcessorCount) * 0.8;
 
     public StatusInfo Status()
     {
@@ -196,7 +326,7 @@ public sealed class CaptionService : IHostedService, IDisposable
             lock (_lock)
             {
                 var now = DateTime.UtcNow;
-                next = _queue.Where(e => e.NotBeforeUtc <= now).OrderBy(e => e.AddedUtc).FirstOrDefault();
+                next = _queue.Where(e => e.NotBeforeUtc <= now).OrderBy(e => e.Backlog).ThenBy(e => e.AddedUtc).FirstOrDefault(); // new recordings, then the older ones newest first
                 wait = next is null && _queue.Count > 0
                     ? _queue.Min(e => e.NotBeforeUtc) - now
                     : TimeSpan.FromMinutes(10);
@@ -216,7 +346,7 @@ public sealed class CaptionService : IHostedService, IDisposable
                 continue;
             }
 
-            if (!Config.EnableAiCaptions && !next.Force)
+            if (!Config.EnableAiCaptions && !next.Force && !next.Backlog)
             {
                 // Turned off: the queue stays for when it's turned on again.
                 try
@@ -280,6 +410,11 @@ public sealed class CaptionService : IHostedService, IDisposable
             }
 
             return false;
+        }
+
+        if (!entry.Force && LiveBuffers.IsUnkept(path))
+        {
+            return false; // a live TV buffer (see Enqueue)
         }
 
         var name = item is MediaBrowser.Controller.Entities.TV.Episode ep && !string.IsNullOrEmpty(ep.SeriesName) ? $"{ep.SeriesName}: {item.Name}" : item.Name;

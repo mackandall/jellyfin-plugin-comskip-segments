@@ -18,7 +18,8 @@ public sealed class EditingController : ControllerBase
     /// <param name="ProgramStartTrims">"Starts here" and found cards trim the file (otherwise they mark it).</param>
     /// <param name="KeepOriginal">Trims keep the original for good.</param>
     /// <param name="UndoDays">Otherwise, days a trim can be undone (0: it can't).</param>
-    public sealed record EditingResponse(bool CanEdit, bool ProgramStartTrims, bool KeepOriginal, int UndoDays);
+    /// <param name="AiCaptions">Whisper is installed: the menus offer "Write captions".</param>
+    public sealed record EditingResponse(bool CanEdit, bool ProgramStartTrims, bool KeepOriginal, int UndoDays, bool AiCaptions = false);
 
     [HttpGet]
     public ActionResult<EditingResponse> Get()
@@ -28,6 +29,7 @@ public sealed class EditingController : ControllerBase
             RecordingEditors.CanEdit(User),
             cfg.ProgramStartAction == PluginConfiguration.ProgramStartTrim,
             cfg.AudioTrimKeepOriginal,
-            cfg.AudioTrimKeepOriginal ? 0 : System.Math.Max(0, cfg.TrimUndoDays)));
+            cfg.AudioTrimKeepOriginal ? 0 : System.Math.Max(0, cfg.TrimUndoDays),
+            Captions.WhisperInstaller.IsInstalled(cfg)));
     }
 }
