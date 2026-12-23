@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/mackandall/jellyfin-plugin-comskip-segments/main/icon.png",
     "versions": [
       {
+        "version": "1.4.1.0",
+        "changelog": "Comskip no longer crashes on HEVC recordings with closed captions (fixed Comskip build, replaced automatically); Mark speaker changes for AI captions (dialogue dashes, on by default).",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/mackandall/jellyfin-plugin-comskip-segments/releases/download/v1.4.1.0/jellyfin-plugin-comskip-segments_1.4.1.0.zip",
+        "checksum": "46bb6451a76fb38bf7993fe9e1a47416",
+        "timestamp": "2026-12-23T23:29:11.0000000Z"
+      },
+      {
         "version": "1.4.0.0",
         "changelog": "AI captions (Whisper, optional): .srt captions for recordings that have none, written after Comskip without the breaks. Install Whisper button, Write captions in item menus, Caption older recordings, captions badge beside the scissors, optional caption engine address (e.g. Whisper on an Intel Arc), settings for BroadcastHub's live AI captions.",
         "targetAbi": "12.0.0.0",
