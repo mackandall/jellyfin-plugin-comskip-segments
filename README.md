@@ -489,6 +489,12 @@ engine doesn't answer for are written on the processor. **Also caption recording
 live AI captions** and **Wait while live captions are being written** are for BroadcastHub's
 live captions, which write CC1 into a capture as it happens.
 
+**Mark speaker changes** (on by default): when another voice starts, the caption begins with
+"- ", and two short lines from different speakers can share one caption, as broadcast
+captions do. Voices are told apart, not named, by a small voice model through
+[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), both fetched into the Whisper folder on
+first use (26 MB). If they can't be had, captions are written without the dashes.
+
 ## The one file to watch
 
 `ComskipSegmentProvider.cs` is the only file touching the version-sensitive
@@ -514,6 +520,7 @@ be updated together, or Option A installs above break:
 
 | Version | Date | Notes |
 |---|---|---|
+| 1.4.1.0 | 2026-12-23 | **Comskip no longer crashes on HEVC recordings with closed captions** (exit code 139, no commercial marks, e.g. recordings with BroadcastHub's live captions): Install Comskip now installs a fixed build (0.83.001-a140b6a-r2), and the plugin replaces the crashing build it installed earlier on its own. **Mark speaker changes** for AI captions (dialogue dashes, on by default). |
 | 1.4.0.0 | 2026-12-23 | **AI captions** (Whisper, optional, Settings › AI captions): `.srt` captions for recordings that have none, after Comskip and without the breaks; Install Whisper button; Write captions in item menus; Caption older recordings; captions badge beside the scissors; optional caption engine address (e.g. Whisper on an Intel Arc); settings for BroadcastHub's live AI captions. |
 | 1.3.4.0 | 2026-11-02 | **Repeated ads** (optional, Settings): ads heard in other shows are added to the breaks (audio fingerprints, kept 30 days), also to older recordings; **learn from episodes you edited by hand** (also after you cut them): your ads, the show you kept, show time, padding; **follow the show's break pattern**, with edges pinned by eyecatches and countdowns. Queue tab shows live scans; a live scan that ends with the recording is used instead of discarded; fingerprinting waits for Jellyfin's ffmpeg at startup. A forced rescan of one recording runs Comskip even if another program's `.edl` is beside it (renamed `.edl.old`; setting). |
 | 1.3.3.0 | 2026-11-01 | Each scan of a finished recording is about a minute faster: it no longer waits at the end of the file for more to arrive (`live_tv=0` for finished files; live scans keep `live_tv=1`), with the same breaks. **Queue** tab on the Commercial segments dashboard: the scans running now (progress, time left, Stop), the ones waiting in order (why each is queued, Scan next, Remove, Clear) and the last 200 finished; pause the queue or a single scan, cancel a scan. A re-scan keeps the old breaks until the new ones are in. The queue is kept across restarts (it was in memory only: a restart lost every waiting scan). The plugin's state moves to `<data>/comskip-segments` (copied from `<plugins>/ComskipSegments` on first start). Updating a manually installed copy from the catalog deleted that folder and every stored result with it. `install.sh` installs into a versioned folder like the catalog does. |
