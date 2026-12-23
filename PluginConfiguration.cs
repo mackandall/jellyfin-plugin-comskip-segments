@@ -544,6 +544,21 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Hold written captions while BroadcastHub writes live captions on this machine.</summary>
     public bool AiCaptionsWaitForLiveCaptions { get; set; } = true;
 
+    /// <summary>
+    /// A caption engine's address (BroadcastHub's caption_engine.py: Whisper on an Intel Arc,
+    /// one model for live and written captions), e.g. http://127.0.0.1:6503. Empty: Whisper
+    /// runs on this machine's processor. While the engine answers, written captions don't
+    /// wait for live ones (the engine puts live speech first); when it doesn't, the processor
+    /// writes them.
+    /// </summary>
+    public string AiCaptionEngineUrl
+    {
+        get => _aiCaptionEngineUrl;
+        set => _aiCaptionEngineUrl = (value ?? string.Empty).Trim().TrimEnd('/');
+    }
+
+    private string _aiCaptionEngineUrl = string.Empty;
+
     private string _aiCaptionLanguage = "en";
     private string _aiCaptionPythonPath = string.Empty;
 }

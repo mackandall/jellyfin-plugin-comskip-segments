@@ -472,7 +472,8 @@ public sealed class CaptionService : IHostedService, IDisposable
             return true; // Comskip, a cut or the recording itself isn't done with the file yet
         }
 
-        if (cfg.AiCaptionsWaitForLiveCaptions && LiveCaptionsRunning())
+        var engine = await EngineAnswersAsync(cfg.AiCaptionEngineUrl, ct).ConfigureAwait(false) ? cfg.AiCaptionEngineUrl : null;
+        if (engine is null && cfg.AiCaptionsWaitForLiveCaptions && LiveCaptionsRunning())
         {
             return true; // live captions come first: they must keep up with the speech
         }
@@ -538,6 +539,10 @@ public sealed class CaptionService : IHostedService, IDisposable
                 "--model", cfg.AiCaptionModel, "--language", cfg.AiCaptionLanguage, "--edl", edl,
                 "--threads", Math.Clamp(cfg.AiCaptionThreads, 1, Environment.ProcessorCount).ToString(CultureInfo.InvariantCulture),
             };
+            if (engine is not null)
+            {
+                args.AddRange(new[] { "--engine", engine });
+            }
             var nice = File.Exists("/usr/bin/nice") ? "/usr/bin/nice" : null;
             if (nice is not null)
             {
@@ -640,6 +645,30 @@ public sealed class CaptionService : IHostedService, IDisposable
     /// to keep up with live speech, and an offline job on 8 threads beside it slowed each of
     /// its pieces from 2.8 s to 3.7 s (2026-12-23).
     /// </summary>
+    /// <summary>Whether the caption engine at this address answers now (its /status).</summary>
+    internal static async Task<bool> EngineAnswersAsync(string? url, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url.TrimEnd('/') + "/status", UriKind.Absolute, out var status)
+            || (status.Scheme != Uri.UriSchemeHttp && status.Scheme != Uri.UriSchemeHttps))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(3));
+            using var response = await EngineHttp.GetAsync(status, timeout.Token).ConfigureAwait(false);
+            return response.IsSuccessStatusCode;
+        }
+        catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or TaskCanceledException or OperationCanceledException)
+        {
+            return false;
+        }
+    }
+
+    private static readonly System.Net.Http.HttpClient EngineHttp = new();
+
     internal static bool LiveCaptionsRunning()
     {
         try

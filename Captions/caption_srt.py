@@ -4,7 +4,12 @@ Lines are built from word timings, broadcast style: at most two lines of 42 char
 up to 6 s on screen, one sentence a caption, split at pauses too.
 
   caption_srt.py AUDIO.wav OUT.srt [--model M] [--language xx|auto] [--edl BREAKS.edl] [--threads N]
+                [--engine URL]
   caption_srt.py --download MODEL
+
+--engine: a caption engine (BroadcastHub's caption_engine.py: Whisper on an Intel Arc) writes
+the speech, in pieces of up to 20 s that live captions can go between; this machine's model
+writes any piece the engine doesn't answer for.
 
 AUDIO is 16 kHz mono 16-bit (the plugin makes it with ffmpeg). Commercial breaks in the .edl
 are silenced first, so the voice detector skips them and they cost no time.
@@ -140,6 +145,86 @@ def read_edl(path):
     return breaks
 
 
+ENGINE_PIECE = 20.0   # seconds of speech sent to the engine at once (live pieces go between)
+
+
+def speech_pieces(samples):
+    """Spans of speech, joined into pieces of at most ENGINE_PIECE seconds, cut at pauses."""
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+
+    longest = int(ENGINE_PIECE * RATE)
+    pieces = []
+    for sp in get_speech_timestamps(samples, VadOptions(min_silence_duration_ms=500)):
+        s, e = sp["start"], sp["end"]
+        while e - s > longest:          # one long stretch of talk: cut it every 20 s
+            pieces.append([s, s + longest])
+            s += longest
+        if pieces and e - pieces[-1][0] <= longest and s - pieces[-1][1] < 5 * RATE:
+            pieces[-1][1] = e
+        else:
+            pieces.append([s, e])
+    return pieces
+
+
+def engine_words(url, samples, language, total, model, options):
+    """The speech written by the caption engine, piece by piece; a piece it doesn't answer
+    for is written here."""
+    import json
+    import urllib.parse
+    import urllib.request
+
+    import numpy as np
+
+    base = url.rstrip("/") + "/transcribe?" + urllib.parse.urlencode(
+        {"priority": "offline", "beams": 5, "language": language or "auto", "hotwords": PROMPT})
+    words = []
+    said_language = False
+    failures = 0
+    last = 0.0
+    pieces = speech_pieces(samples)
+    for s, e in pieces:
+        piece = samples[s:e]
+        offset = s / RATE
+        if len(piece) < RATE // 5:
+            continue
+        res = None
+        if failures < 3:
+            try:
+                body = (np.clip(piece, -1, 1) * 32767).astype(np.int16).tobytes()
+                req = urllib.request.Request(base, data=body, headers={"Content-Type": "application/octet-stream"})
+                with urllib.request.urlopen(req, timeout=300) as r:
+                    res = json.load(r)
+                failures = 0
+            except Exception as exc:
+                failures += 1
+                print(f"ENGINE {exc}", file=sys.stderr, flush=True)
+        if res is not None:
+            if not said_language:
+                print(f"LANGUAGE {res.get('language') or language or 'en'}", flush=True)
+                said_language = True
+            got = [[offset + w[0], offset + w[1], w[2]] for w in res.get("words", [])]
+            # Whisper marks a piece's cut ends with "...": not said, so dropped.
+            if got:
+                lead = got[0][2][:1] if got[0][2][:1].isspace() else ""
+                got[0][2] = lead + got[0][2].strip().lstrip(".")
+                if got[-1][2].endswith("..."):
+                    got[-1][2] = got[-1][2].rstrip(".")
+            words += [tuple(w) for w in got if w[2].strip()]
+        else:
+            # The engine is gone: this machine's model writes the piece.
+            segments, info = model().transcribe(piece, vad_filter=False, **options())
+            if not said_language:
+                print(f"LANGUAGE {info.language}", flush=True)
+                said_language = True
+            for seg in segments:
+                words += [(offset + w.start, offset + w.end, w.word) for w in seg.words or []]
+        if e / RATE - last >= 30:
+            last = e / RATE
+            print(f"PROGRESS {last:.0f} {total:.0f}", flush=True)
+    print(f"ENGINE {len(pieces)} pieces", file=sys.stderr, flush=True)
+    return words
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("audio", nargs="?")
@@ -151,6 +236,7 @@ def main():
     p.add_argument("--download")
     p.add_argument("--speakers", help="speaker-embedding model (.onnx): dashes at speaker changes")
     p.add_argument("--speaker-threshold", type=float, default=SPEAKER_SAME)
+    p.add_argument("--engine", help="caption engine address, e.g. http://127.0.0.1:6503")
     a = p.parse_args()
 
     from faster_whisper import WhisperModel
@@ -165,7 +251,6 @@ def main():
     import numpy as np
 
     t0 = time.time()
-    model = WhisperModel(a.model, device="cpu", compute_type="int8", cpu_threads=max(1, a.threads))
     with wave.open(a.audio) as w:
         samples = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(np.float32) / 32768.0
     breaks = read_edl(a.edl)
@@ -173,34 +258,52 @@ def main():
         samples[max(0, int(b0 * RATE)):max(0, int(b1 * RATE))] = 0.0
     total = len(samples) / RATE
 
-    segments, info = model.transcribe(
-        samples,
-        language=None if a.language in ("", "auto") else a.language,
-        vad_filter=True,
-        vad_parameters={"min_silence_duration_ms": 500},
-        beam_size=5,
-        word_timestamps=True,
-        condition_on_previous_text=False,
-        # As hotwords, not initial_prompt: an initial prompt only reaches the first 30 s
-        # window when condition_on_previous_text is off; hotwords reach every window.
-        hotwords=PROMPT,
-    )
-    print(f"LANGUAGE {info.language}", flush=True)
+    language = None if a.language in ("", "auto") else a.language
+    local = {}
+
+    def model():
+        if "m" not in local:
+            local["m"] = WhisperModel(a.model, device="cpu", compute_type="int8", cpu_threads=max(1, a.threads))
+        return local["m"]
+
+    def options(**more):
+        return dict(
+            language=language,
+            beam_size=5,
+            word_timestamps=True,
+            condition_on_previous_text=False,
+            # As hotwords, not initial_prompt: an initial prompt only reaches the first 30 s
+            # window when condition_on_previous_text is off; hotwords reach every window.
+            hotwords=PROMPT,
+            **more,
+        )
+
+    raw = []   # (start, end, word as Whisper gave it: a leading space starts a word)
+    if a.engine:
+        raw = engine_words(a.engine, samples, language, total, model, options)
+    else:
+        segments, info = model().transcribe(samples, vad_filter=True, vad_parameters={"min_silence_duration_ms": 500}, **options())
+        print(f"LANGUAGE {info.language}", flush=True)
+        last = 0.0
+        for seg in segments:
+            raw += [(w.start, w.end, w.word) for w in seg.words or []]
+            if seg.end - last >= 30:
+                last = seg.end
+                print(f"PROGRESS {seg.end:.0f} {total:.0f}", flush=True)
 
     words = []
-    last = 0.0
-    for seg in segments:
-        for w in seg.words or []:
-            t = w.word.strip()
-            if t and not any(b0 <= w.start < b1 for b0, b1 in breaks):
-                if words and not w.word[:1].isspace() and w.start - words[-1][1] < 0.3:
-                    # A piece of the word before ("three" "-ring"): no space between them.
-                    words[-1] = (words[-1][0], w.end, words[-1][2] + t)
-                else:
-                    words.append((w.start, w.end, t))
-        if seg.end - last >= 30:
-            last = seg.end
-            print(f"PROGRESS {seg.end:.0f} {total:.0f}", flush=True)
+    for start, end, word in raw:
+        t = word.strip()
+        if t and not any(b0 <= start < b1 for b0, b1 in breaks):
+            if words and not word[:1].isspace() and start - words[-1][1] < 0.3:
+                # A piece of the word before ("three" "-ring"): no space between them.
+                words[-1] = (words[-1][0], end, words[-1][2] + t)
+            elif words and t.startswith("...") and words[-1][2].endswith("..."):
+                # "your..." "...patience": a pause in one sentence, not two sentences.
+                words[-1] = (words[-1][0], words[-1][1], words[-1][2].rstrip("."))
+                words.append((start, end, t.lstrip(".")))
+            else:
+                words.append((start, end, t))
 
     cues = [[c[0][0], c[-1][1], " ".join(x[2] for x in c)] for c in captions(words)]
     if a.speakers:
