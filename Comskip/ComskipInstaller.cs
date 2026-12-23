@@ -27,10 +27,18 @@ public sealed class ComskipInstaller
     // The release the button installs. A new Comskip build means new values here (the
     // checksums are the .sha256 files published with it) and a plugin release.
     public const string Version = "0.83.001";
-    private const string ReleaseTag = "comskip-0.83.001-a140b6a";
+    private const string ReleaseTag = "comskip-0.83.001-a140b6a-r2";
     private const string ReleaseUrl = "https://github.com/mackandall/jellyfin-plugin-comskip-segments/releases/download/" + ReleaseTag + "/";
-    private const string Sha256X64 = "96c923bfe03c6d45aafab2eb3123beecc883abc384e1a1baa434a087b6048e14";
-    private const string Sha256Arm64 = "ff3d2be10e87b5944d3a8fc098ea3386a14da4022df9feb1631249d977437c2a";
+    private const string Sha256X64 = "e5fb61667b28edd1e4bea6898bdcd1f664c235ec04cefb9f08292b0264e485b7";
+    private const string Sha256Arm64 = "e2083f7abc03f51c61d1b1d61cc8717e5d8c9bfe165a9f89a3d2379d61547bf6";
+
+    // Earlier builds this button installed that crash on HEVC with closed captions (ffmpeg 6.1,
+    // 2026-12-23): replaced by this release on start-up, see UpgradeCrashingBuildAsync.
+    private static readonly string[] CrashingBuilds =
+    {
+        "96c923bfe03c6d45aafab2eb3123beecc883abc384e1a1baa434a087b6048e14", // 0.83.001-a140b6a x64
+        "ff3d2be10e87b5944d3a8fc098ea3386a14da4022df9feb1631249d977437c2a", // 0.83.001-a140b6a arm64
+    };
 
     private static readonly SemaphoreSlim Busy = new(1, 1);
 
@@ -166,6 +174,39 @@ public sealed class ComskipInstaller
         finally
         {
             Busy.Release();
+        }
+    }
+
+    /// <summary>
+    /// Replaces a Comskip this button installed earlier when it's one of the builds that crash
+    /// on HEVC recordings with closed captions (exit 139, no commercial marks). Only the
+    /// plugin's own copy in its data folder, recognised by checksum; a Comskip of your own is
+    /// left alone.
+    /// </summary>
+    public async Task UpgradeCrashingBuildAsync(PluginConfiguration cfg, CancellationToken ct)
+    {
+        var own = Path.Combine(_paths.DataPath, "comskip", "comskip");
+        if (!string.Equals(cfg.ComskipPath, own, StringComparison.Ordinal) || !File.Exists(own))
+        {
+            return;
+        }
+
+        string sha;
+        await using (var file = File.OpenRead(own))
+        {
+            sha = Convert.ToHexStringLower(await SHA256.HashDataAsync(file, ct).ConfigureAwait(false));
+        }
+
+        if (Array.IndexOf(CrashingBuilds, sha) < 0)
+        {
+            return;
+        }
+
+        _logger.LogInformation("The installed Comskip build crashes on HEVC recordings with closed captions; replacing it with {Tag}", ReleaseTag);
+        var result = await InstallAsync(cfg, ct).ConfigureAwait(false);
+        if (!result.Ok)
+        {
+            _logger.LogWarning("Replacing the crashing Comskip build failed: {Message}", result.Message);
         }
     }
 
