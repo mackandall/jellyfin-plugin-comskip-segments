@@ -538,6 +538,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// </summary>
     public bool AiCaptionsBesideLiveCaptions { get; set; } = true;
 
+    /// <summary>Hold written captions while BroadcastHub writes live captions on this machine.</summary>
+    public bool AiCaptionsWaitForLiveCaptions { get; set; } = true;
+
     private string _aiCaptionLanguage = "en";
     private string _aiCaptionPythonPath = string.Empty;
 }

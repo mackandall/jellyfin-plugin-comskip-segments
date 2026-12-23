@@ -443,6 +443,11 @@ public sealed class CaptionService : IHostedService, IDisposable
             return true; // Comskip, a cut or the recording itself isn't done with the file yet
         }
 
+        if (cfg.AiCaptionsWaitForLiveCaptions && LiveCaptionsRunning())
+        {
+            return true; // live captions come first: they must keep up with the speech
+        }
+
         if (!WhisperInstaller.IsInstalled(cfg))
         {
             Record(item.Id, StatusFailed, "Whisper isn't installed: press Install Whisper in the plugin's settings.", null, null, 0, name);
@@ -599,6 +604,49 @@ public sealed class CaptionService : IHostedService, IDisposable
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Whether BroadcastHub's live captioner (live_captioner.py) runs on this machine: it has
+    /// to keep up with live speech, and an offline job on 8 threads beside it slowed each of
+    /// its pieces from 2.8 s to 3.7 s (2026-12-23).
+    /// </summary>
+    internal static bool LiveCaptionsRunning()
+    {
+        try
+        {
+            foreach (var dir in Directory.EnumerateDirectories("/proc"))
+            {
+                var pid = Path.GetFileName(dir);
+                if (pid.Length == 0 || !char.IsAsciiDigit(pid[0]))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    var cmd = File.ReadAllText(Path.Combine(dir, "cmdline"));
+                    if (cmd.Contains("live_captioner.py", StringComparison.Ordinal))
+                    {
+                        return true;
+                    }
+                }
+                catch (IOException)
+                {
+                }
+                catch (UnauthorizedAccessException)
+                {
+                }
+            }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+
+        return false;
     }
 
     /// <summary>The stream provider magewell2ts names when it writes live AI captions into the video.</summary>

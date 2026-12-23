@@ -250,6 +250,12 @@
                     </label>
                     <div class="fieldDescription" style="margin-bottom:1em;">BroadcastHub's live captions (Magewell inputs) are written as the speech comes, a few seconds late. When on, recordings with them get written captions too, more accurate and on time, as a second subtitle track; the live ones stay in the video.</div>
 
+                    <label class="checkboxContainer">
+                        <input id="AiCaptionsWaitForLiveCaptions" name="AiCaptionsWaitForLiveCaptions" type="checkbox" is="emby-checkbox" />
+                        <span>Wait while live captions are being written</span>
+                    </label>
+                    <div class="fieldDescription" style="margin-bottom:1em;">BroadcastHub's live captions run on this server and must keep up with the speech. When on, written captions wait until no input is being captioned live (a job already running finishes).</div>
+
                     <div class="inputContainer">
                         <label class="inputLabel inputLabelUnfocused" for="AiCaptionPythonPath">Python with faster-whisper</label>
                         <input id="AiCaptionPythonPath" name="AiCaptionPythonPath" type="text" is="emby-input" />
@@ -743,6 +749,7 @@
                 page.querySelector("#AiCaptionThreads").value = config.AiCaptionThreads || 8;
                 page.querySelector("#AiCaptionChannelBlockList").value = config.AiCaptionChannelBlockList || "";
                 page.querySelector("#AiCaptionsBesideLiveCaptions").checked = config.AiCaptionsBesideLiveCaptions !== false;
+                page.querySelector("#AiCaptionsWaitForLiveCaptions").checked = config.AiCaptionsWaitForLiveCaptions !== false;
                 page.querySelector("#AiCaptionPythonPath").value = config.AiCaptionPythonPath || "";
                 page.querySelector("#AudioTrimAutomaticApply").checked = !!config.AudioTrimAutomaticApply;
                 page.querySelector("#AudioTrimKeepOriginal").checked = config.AudioTrimKeepOriginal === true;
@@ -1282,6 +1289,7 @@
                         config.AiCaptionThreads = isNaN(aiThreads) || aiThreads < 1 ? 8 : aiThreads;
                         config.AiCaptionChannelBlockList = page.querySelector("#AiCaptionChannelBlockList").value;
                         config.AiCaptionsBesideLiveCaptions = page.querySelector("#AiCaptionsBesideLiveCaptions").checked;
+                        config.AiCaptionsWaitForLiveCaptions = page.querySelector("#AiCaptionsWaitForLiveCaptions").checked;
                         config.AiCaptionPythonPath = page.querySelector("#AiCaptionPythonPath").value;
                         config.AudioTrimAutomaticApply = page.querySelector("#AudioTrimAutomaticApply").checked;
                         config.AudioTrimKeepOriginal = page.querySelector("#AudioTrimKeepOriginal").checked;
