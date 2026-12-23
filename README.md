@@ -452,6 +452,43 @@ Comskip alone got 60–85% of each episode right; learning without the pattern 8
 average); with the pattern and anchors 96.5–99.9% (98.4% on average). Eleven unedited episodes were
 then checked frame by frame at every break edge: all but three edges right, and those within 15 s.
 
+### AI captions (Whisper)
+
+Captions for recordings that come without any, such as HDMI capture cards and some
+streaming channels. After a recording finishes, [faster-whisper](https://github.com/SYSTRAN/faster-whisper)
+listens to it and writes `<name>.en.srt` beside it, which players list as
+"English – SUBRIP – External". Off by default.
+
+1. **Install Whisper** in the *AI captions* section of the plugin's settings. It installs
+   faster-whisper into a Python environment in Jellyfin's data folder and downloads the
+   model (large-v3-turbo, about 1.6 GB). Needs python3 with venv on the server
+   (Debian/Ubuntu: `sudo apt install python3-venv`).
+2. Turn on **Write captions for recordings that have none**.
+
+What gets captioned:
+
+- Recordings without captions of their own. One with CC1 in the video, a subtitle track or a
+  subtitle file beside it is left alone. *Channels never captioned* skips channels you don't
+  want (music channels, say).
+- Comskip's show and channel filters don't apply, so commercial-free channels get captions
+  too. On channels Comskip scans, captioning waits for Comskip and leaves the breaks out.
+  Cutting commercials out or trimming the start moves the captions to match.
+- **Write captions** in a recording's or show's `…` menu (web, and the JDVR client) does one
+  recording or a whole show now. **Caption older recordings** queues the recordings from
+  before captions were on, newest first; new recordings always go ahead of them.
+
+Captions are broadcast style: up to two lines of 42 characters, one sentence a caption, split
+at pauses. A two-hour movie takes about 11 minutes on 8 threads of an i5-13600K. The
+recording badges show a captions mark beside the scissors (writing, waiting, done, failed;
+*Show the AI captions badge* in the badge settings).
+
+**Caption engine (optional).** *Caption engine address* points the plugin at a Whisper
+engine on another device, such as BroadcastHub's `caption_engine.py` on an Intel Arc card
+(OpenVINO): a two-hour movie in about 7 minutes with almost no processor time. Pieces the
+engine doesn't answer for are written on the processor. **Also caption recordings that have
+live AI captions** and **Wait while live captions are being written** are for BroadcastHub's
+live captions, which write CC1 into a capture as it happens.
+
 ## The one file to watch
 
 `ComskipSegmentProvider.cs` is the only file touching the version-sensitive
@@ -477,6 +514,7 @@ be updated together, or Option A installs above break:
 
 | Version | Date | Notes |
 |---|---|---|
+| 1.4.0.0 | 2026-12-23 | **AI captions** (Whisper, optional, Settings › AI captions): `.srt` captions for recordings that have none, after Comskip and without the breaks; Install Whisper button; Write captions in item menus; Caption older recordings; captions badge beside the scissors; optional caption engine address (e.g. Whisper on an Intel Arc); settings for BroadcastHub's live AI captions. |
 | 1.3.4.0 | 2026-11-02 | **Repeated ads** (optional, Settings): ads heard in other shows are added to the breaks (audio fingerprints, kept 30 days), also to older recordings; **learn from episodes you edited by hand** (also after you cut them): your ads, the show you kept, show time, padding; **follow the show's break pattern**, with edges pinned by eyecatches and countdowns. Queue tab shows live scans; a live scan that ends with the recording is used instead of discarded; fingerprinting waits for Jellyfin's ffmpeg at startup. A forced rescan of one recording runs Comskip even if another program's `.edl` is beside it (renamed `.edl.old`; setting). |
 | 1.3.3.0 | 2026-11-01 | Each scan of a finished recording is about a minute faster: it no longer waits at the end of the file for more to arrive (`live_tv=0` for finished files; live scans keep `live_tv=1`), with the same breaks. **Queue** tab on the Commercial segments dashboard: the scans running now (progress, time left, Stop), the ones waiting in order (why each is queued, Scan next, Remove, Clear) and the last 200 finished; pause the queue or a single scan, cancel a scan. A re-scan keeps the old breaks until the new ones are in. The queue is kept across restarts (it was in memory only: a restart lost every waiting scan). The plugin's state moves to `<data>/comskip-segments` (copied from `<plugins>/ComskipSegments` on first start). Updating a manually installed copy from the catalog deleted that folder and every stored result with it. `install.sh` installs into a versioned folder like the catalog does. |
 | 1.3.2.0 | 2026-10-31 | Fixes: a live scan no longer shows an earlier scan's breaks for the same file name; a recording Jellyfin restarted part-way ("Name - 1.ts") gets its live scan and live skip; the web overlay asks for live breaks with the recording being played. The `.edl` beside a moved or newly added video (and its other versions) is imported when it's added, not at the next Media Segment Scan; a folder left with no video once its kept original is deleted is removed. |
