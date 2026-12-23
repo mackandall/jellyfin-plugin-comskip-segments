@@ -77,8 +77,10 @@ def captions(words):
         yield cue
 
 
-SPEAKER_MIN = 0.8   # seconds of speech needed to judge a voice
-SPEAKER_SAME = 0.35  # voice likeness (cosine) below this: another speaker
+# Tuned on 200 s of CNN (2026-12-23): the same voice scored 0.66-0.89 over 3 s or more and
+# 0.5-0.6 over a second or two; another voice 0.06-0.28, but 0.39-0.48 in fast ad cuts.
+SPEAKER_MIN = 0.6   # seconds of speech needed to judge a voice
+SPEAKER_SAME = 0.5  # voice likeness (cosine) below this: another speaker
 SPEAKER_MODEL_URL = ("https://github.com/k2-fsa/sherpa-onnx/releases/download/"
                      "speaker-recongition-models/3dspeaker_speech_eres2net_sv_en_voxceleb_16k.onnx")
 
@@ -105,7 +107,9 @@ def mark_speakers(cues, samples, model, threshold, threads):
         return e / n if n else None
 
     # Which captions start a sentence (a caption cut by length or a pause continues one).
-    starts = [i == 0 or cues[i - 1][2].rstrip()[-1:] in ".?!" for i in range(len(cues))]
+    # ("beef." "is still very high": one sentence Whisper cut, so not after a lowercase start.)
+    starts = [(i == 0 or cues[i - 1][2].rstrip()[-1:] in ".?!") and not cues[i][2][:1].islower()
+              for i in range(len(cues))]
     changed = [False] * len(cues)
     last = None
     for i, (a, b, _) in enumerate(cues):
