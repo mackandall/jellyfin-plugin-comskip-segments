@@ -44,7 +44,23 @@
 
   var SCISSORS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><line x1="20" y1="4" x2="8.12" y2="15.88"></line><line x1="14.47" y1="14.48" x2="20" y2="20"></line><line x1="8.12" y1="8.12" x2="12" y2="12"></line></svg>';
 
+  // AI captions (plugin's Whisper captions; broadcast captions get no badge): a box with two
+  // text lines, violet; the lines draw in while captions are written.
+  var CAPTIONS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"></rect><line x1="7" y1="11" x2="17" y2="11"></line><line x1="7" y1="15" x2="13" y2="15"></line></svg>';
+
   var CSS = [
+    '.csb-cardrow{position:absolute;left:8px;bottom:12px;z-index:2;display:flex;gap:6px;pointer-events:none}',
+    '.csb-cardrow > .csb-card{position:static}',
+    '.ccb{display:inline-flex;align-items:center;gap:4px;box-sizing:border-box;height:22px;padding:0 7px;border-radius:999px;font-size:12px;font-weight:700;line-height:1;white-space:nowrap;box-shadow:0 1px 4px rgba(0,0,0,.5);pointer-events:none;background:#6d28d9;color:#fff}',
+    '.ccb svg{width:14px;height:14px;flex-shrink:0}',
+    '.ccb-waiting{background:rgba(16,16,16,.75);border:1.5px solid #8b7fc7;color:#c4b8f5}',
+    '.ccb-failed{background:#c62828}',
+    '.ccb-list{margin-left:8px;vertical-align:middle}',
+    '.ccb-detail{height:26px;padding:0 10px;font-size:13px;box-shadow:none}',
+    '@keyframes ccb-draw{0%{stroke-dashoffset:10}60%,100%{stroke-dashoffset:0}}',
+    '.ccb-writing svg line{stroke-dasharray:10;animation:ccb-draw 1.6s ease-in-out infinite}',
+    '.ccb-writing svg line:nth-of-type(2){animation-delay:.4s}',
+    '@media (prefers-reduced-motion:reduce){.ccb-writing svg line{animation:none}}',
     '.csb{display:inline-flex;align-items:center;gap:3px;box-sizing:border-box;height:22px;padding:0 7px;border-radius:999px;font-size:12px;font-weight:700;line-height:1;white-space:nowrap;box-shadow:0 1px 4px rgba(0,0,0,.5);pointer-events:none}',
     '.csb svg{width:13px;height:13px;flex-shrink:0}',
     '.csb-letters{height:18px;padding:0 4px;border-radius:4px;font-size:11px;font-weight:800;letter-spacing:.04em}',
@@ -245,7 +261,8 @@
     if (!entry) {
       return false;
     }
-    var scanning = entry.badge && entry.badge.State === 'scanning';
+    var scanning = (entry.badge && entry.badge.State === 'scanning') ||
+      (entry.cap && (entry.cap.State === 'writing' || entry.cap.State === 'waiting'));
     return Date.now() - entry.at < (scanning ? FRESH_SCANNING_MS : FRESH_MS);
   }
 
@@ -282,7 +299,7 @@
           }
           var now = Date.now();
           batch.forEach(function (id) {
-            cache[id] = { badge: (r && r.Items && r.Items[id]) || null, at: now };
+            cache[id] = { badge: (r && r.Items && r.Items[id]) || null, cap: (r && r.Captions && r.Captions[id]) || null, at: now };
           });
         })
         .catch(function () { log('badge request failed'); })
@@ -290,6 +307,89 @@
           batch.forEach(function (id) { delete pending[id]; });
         });
     })).then(render);
+  }
+
+  function captionFor(id) {
+    var entry = cache[id];
+    return entry && settings.ShowCaptions !== false ? entry.cap : null;
+  }
+
+  // The badge strip at the bottom left of a card: scissors, then captions.
+  function cardRow(box) {
+    var row = box.querySelector(':scope > .csb-cardrow');
+    if (!row) {
+      row = document.createElement('div');
+      row.className = 'csb-cardrow';
+      box.appendChild(row);
+    }
+    return row;
+  }
+
+  function captionText(c, where) {
+    var summary = c.Total != null;
+    if (where === 'detail') {
+      switch (c.State) {
+        case 'writing': return summary ? 'Writing captions · ' + c.Done + ' of ' + c.Total : 'Writing captions\u2026 ' + (c.Percent || 0) + '%';
+        case 'waiting': return summary ? 'Captions waiting · ' + c.Done + ' of ' + c.Total : 'Waiting to write captions';
+        case 'failed': return 'Captions failed';
+        default: return 'AI captions';
+      }
+    }
+    switch (c.State) {
+      case 'writing': return summary ? c.Done + '/' + c.Total : (c.Percent || 0) + '%';
+      case 'waiting': return summary ? c.Done + '/' + c.Total : '';
+      case 'failed': return '!';
+      default: return 'AI';
+    }
+  }
+
+  function captionTitle(c) {
+    switch (c.State) {
+      case 'writing': return c.Total != null ? 'Captions being written: ' + c.Done + ' of ' + c.Total + ' episodes have AI captions' : 'Writing captions\u2026 ' + (c.Percent || 0) + '%';
+      case 'waiting': return 'Waiting to write captions';
+      case 'failed': return 'AI captions failed' + (c.Message ? ': ' + c.Message : '');
+      default: return 'AI captions' + (c.Message ? ' (' + c.Message + ')' : '');
+    }
+  }
+
+  // Put caption badge `c` (or nothing) in `host`, replacing only when it changed.
+  function placeCaption(host, c, where, append) {
+    var existing = host.querySelector(':scope > .ccb-' + where) ||
+      (where === 'detail' ? host.querySelector(':scope > .ccb-detail-item') : null);
+    if (!c) {
+      if (existing) {
+        existing.parentNode.removeChild(existing);
+      }
+      return;
+    }
+    var sig = where + '|' + JSON.stringify(c);
+    var current = existing && (existing.getAttribute('data-ccb-sig') || (existing.firstChild && existing.firstChild.getAttribute && existing.firstChild.getAttribute('data-ccb-sig')));
+    if (current === sig) {
+      return;
+    }
+    var el = document.createElement('span');
+    el.className = 'ccb ccb-' + where + ' ccb-' + c.State;
+    el.title = captionTitle(c);
+    el.setAttribute('aria-label', el.title);
+    el.innerHTML = CAPTIONS;
+    var text = captionText(c, where);
+    if (text) {
+      var span = document.createElement('span');
+      span.textContent = text;
+      el.appendChild(span);
+    }
+    el.setAttribute('data-ccb-sig', sig);
+    if (where === 'detail') {
+      var wrap = document.createElement('div');
+      wrap.className = 'mediaInfoItem ccb-detail-item';
+      wrap.appendChild(el);
+      el = wrap;
+    }
+    if (existing) {
+      existing.parentNode.replaceChild(el, existing);
+    } else {
+      append(el);
+    }
   }
 
   function badgeFor(id) {
@@ -303,12 +403,15 @@
       if (n.classList.contains('card')) {
         var box = n.querySelector('.cardScalable');
         if (box) {
-          place(box, badgeFor(id), 'card', function (el) { box.appendChild(el); });
+          var row = cardRow(box);
+          place(row, badgeFor(id), 'card', function (el) { row.insertBefore(el, row.firstChild); });
+          placeCaption(row, captionFor(id), 'card', function (el) { row.appendChild(el); });
         }
       } else {
         var title = n.querySelector('.listItemBody > .listItemBodyText');
         if (title) {
           place(title, badgeFor(id), 'list', function (el) { title.appendChild(el); });
+          placeCaption(title, captionFor(id), 'list', function (el) { title.appendChild(el); });
         }
       }
     });
@@ -317,6 +420,7 @@
     var misc = id && [].slice.call(document.querySelectorAll('.itemMiscInfo-primary')).filter(function (e) { return e.offsetParent !== null; })[0];
     if (misc) {
       place(misc, badgeFor(id), 'detail', function (el) { misc.appendChild(el); });
+      placeCaption(misc, captionFor(id), 'detail', function (el) { misc.appendChild(el); });
     }
     playFromStartIfAsked();
 

@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Data.Enums;
 using Jellyfin.Plugin.ComskipSegments.Comskip;
+using Jellyfin.Plugin.ComskipSegments.Captions;
 using Jellyfin.Plugin.ComskipSegments.Configuration;
 using Jellyfin.Plugin.ComskipSegments.Detection;
 using MediaBrowser.Controller.Entities;
@@ -63,7 +64,14 @@ public sealed class BadgeController : ControllerBase
         _logger = logger;
     }
 
-    public sealed record BadgeSettings(string CardStyle, string GuideStyle, string ScanningMotion, bool ShowSummary);
+    public sealed record BadgeSettings(string CardStyle, string GuideStyle, string ScanningMotion, bool ShowSummary, bool ShowCaptions = true);
+
+    /// <summary>
+    /// AI captions (the plugin's Whisper captions; broadcast captions get none): "writing" with
+    /// Percent, "waiting", "done" or "failed". For a show or season: "writing" or "waiting"
+    /// while any episode is, with Done (episodes with AI captions) and Total.
+    /// </summary>
+    public sealed record CaptionBadge(string State, int? Percent = null, string? Message = null, int? Done = null, int? Total = null);
 
     /// <param name="State">scanning | found | none | failed | summary (a show or season).</param>
     /// <param name="Minutes">Total minutes of commercials (found: at least 1; scanning: found so far, if known).</param>
@@ -73,7 +81,7 @@ public sealed class BadgeController : ControllerBase
     /// <param name="Failed">Summary: at least one episode's scan failed.</param>
     public sealed record Badge(string State, int? Minutes = null, string? Source = null, int? Done = null, int? Total = null, bool? Failed = null);
 
-    public sealed record BadgesResponse(BadgeSettings Settings, Dictionary<string, Badge> Items);
+    public sealed record BadgesResponse(BadgeSettings Settings, Dictionary<string, Badge> Items, Dictionary<string, CaptionBadge>? Captions = null);
 
     /// <param name="State">"scanning" while the live Comskip scan runs, else "recording"
     /// (recording, but not scanned: e.g. a channel on the block-list). Badges show only for scanning.</param>
@@ -91,6 +99,9 @@ public sealed class BadgeController : ControllerBase
     public ActionResult<BadgesResponse> Get([FromQuery] string? ids)
     {
         var items = new Dictionary<string, Badge>(StringComparer.Ordinal);
+        var captions = new Dictionary<string, CaptionBadge>(StringComparer.Ordinal);
+        var settings = Settings();
+        var captionService = settings.ShowCaptions ? _serviceProvider.GetService<CaptionService>() : null;
         foreach (var raw in (ids ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Take(MaxIds))
         {
             if (!Guid.TryParse(raw, out var id) || _libraryManager.GetItemById(id) is not BaseItem item)
@@ -103,9 +114,15 @@ public sealed class BadgeController : ControllerBase
             {
                 items[id.ToString("N")] = badge;
             }
+
+            if (captionService is not null
+                && (item is Series or Season ? CaptionSummary(captionService, item) : CaptionItem(captionService, item)) is { } caption)
+            {
+                captions[id.ToString("N")] = caption;
+            }
         }
 
-        return Ok(new BadgesResponse(Settings(), items));
+        return Ok(new BadgesResponse(settings, items, captions));
     }
 
     /// <summary>
@@ -286,6 +303,34 @@ public sealed class BadgeController : ControllerBase
         return new Badge(busy ? StateScanning : StateSummary, Done: done, Total: episodes.Count, Failed: failed);
     }
 
+    private static CaptionBadge? CaptionItem(CaptionService captions, BaseItem item) =>
+        item is Video && captions.BadgeOf(item.Id) is { } b ? new CaptionBadge(b.State, b.State == "writing" ? b.Percent : null, b.Message) : null;
+
+    /// <summary>A show or season: only while any episode's captions are being written or wait.</summary>
+    private CaptionBadge? CaptionSummary(CaptionService captions, BaseItem folder)
+    {
+        var episodes = _libraryManager.GetItemList(new InternalItemsQuery
+        {
+            AncestorIds = new[] { folder.Id },
+            IncludeItemTypes = new[] { BaseItemKind.Episode },
+            IsVirtualItem = false,
+            Recursive = true
+        });
+        int done = 0;
+        bool writing = false, waiting = false;
+        foreach (var episode in episodes)
+        {
+            switch (captions.BadgeOf(episode.Id)?.State)
+            {
+                case "writing": writing = true; break;
+                case "waiting": waiting = true; break;
+                case "done": done++; break;
+            }
+        }
+
+        return writing || waiting ? new CaptionBadge(writing ? "writing" : "waiting", Done: done, Total: episodes.Count) : null;
+    }
+
     private static int Minutes(IReadOnlyList<CommercialBreak> breaks, bool roundUp)
     {
         var ticks = breaks.Sum(b => Math.Max(0, b.EndTicks - b.StartTicks));
@@ -303,7 +348,8 @@ public sealed class BadgeController : ControllerBase
             OneOf(cfg.BadgeCardStyle, "icon", "icon", "letters"),
             OneOf(cfg.BadgeGuideStyle, "letters", "icon", "letters"),
             OneOf(cfg.BadgeScanningMotion, "pulse", "pulse", "spin", "none"),
-            cfg.BadgeShowSummary);
+            cfg.BadgeShowSummary,
+            cfg.BadgeShowCaptions);
     }
 
     private static string OneOf(string? value, string fallback, params string[] allowed) =>

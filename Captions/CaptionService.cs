@@ -284,6 +284,35 @@ public sealed class CaptionService : IHostedService, IDisposable
         }
     }
 
+    /// <summary>
+    /// The caption badge of an item: "writing" (with its percent), "waiting", "done" (its
+    /// .srt still beside it) or "failed"; null when there's nothing to show, as for broadcast
+    /// captions, which get no badge.
+    /// </summary>
+    public (string State, int Percent, string Message)? BadgeOf(Guid itemId)
+    {
+        var status = StatusOf(itemId);
+        switch (status.State)
+        {
+            case "running":
+                return ("writing", status.Percent, status.Message);
+            case "queued":
+                return ("waiting", 0, status.Message);
+            case StatusFailed:
+                return ("failed", 0, status.Message);
+            case StatusWritten:
+                lock (_lock)
+                {
+                    return _records.TryGetValue(itemId, out var rec) && rec.Srt is { } srt && File.Exists(srt)
+                        ? ("done", 0, rec.Message)
+                        : null;
+                }
+
+            default:
+                return null;
+        }
+    }
+
     // Had its turn: written or found to need none, for this same file. A failure gets another go.
     private bool HadTurn(Guid itemId)
     {

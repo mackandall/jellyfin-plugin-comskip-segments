@@ -611,6 +611,12 @@
                         <input id="BadgeShowSummary" name="BadgeShowSummary" type="checkbox" is="emby-checkbox" />
                         <span>Show a done/total summary on show and season cards</span>
                     </label>
+
+                    <label class="checkboxContainer">
+                        <input id="BadgeShowCaptions" name="BadgeShowCaptions" type="checkbox" is="emby-checkbox" />
+                        <span>Show the AI captions badge</span>
+                    </label>
+                    <div class="fieldDescription">A violet subtitles badge beside the scissors: the lines draw in while captions are written, an outline while they wait, "AI" once written. Broadcast captions get none.</div>
                 </div>
 
                 <button is="emby-button" type="submit" class="raised button-submit block emby-button">
@@ -741,6 +747,7 @@
                 page.querySelector("#BadgeGuideStyle").value = config.BadgeGuideStyle || "letters";
                 page.querySelector("#BadgeScanningMotion").value = config.BadgeScanningMotion || "pulse";
                 page.querySelector("#BadgeShowSummary").checked = config.BadgeShowSummary !== false;
+                page.querySelector("#BadgeShowCaptions").checked = config.BadgeShowCaptions !== false;
                 page.querySelector("#AutoInstallWebOverlay").checked = config.AutoInstallWebOverlay !== false;
                 page.querySelector("#EnableAudioFormatTrim").checked = !!config.EnableAudioFormatTrim;
                 page.querySelector("#EnableAiCaptions").checked = !!config.EnableAiCaptions;
@@ -1280,6 +1287,7 @@
                         config.BadgeGuideStyle = page.querySelector("#BadgeGuideStyle").value;
                         config.BadgeScanningMotion = page.querySelector("#BadgeScanningMotion").value;
                         config.BadgeShowSummary = page.querySelector("#BadgeShowSummary").checked;
+                        config.BadgeShowCaptions = page.querySelector("#BadgeShowCaptions").checked;
                         config.AutoInstallWebOverlay = page.querySelector("#AutoInstallWebOverlay").checked;
                         config.EnableAudioFormatTrim = page.querySelector("#EnableAudioFormatTrim").checked;
                         config.EnableAiCaptions = page.querySelector("#EnableAiCaptions").checked;
