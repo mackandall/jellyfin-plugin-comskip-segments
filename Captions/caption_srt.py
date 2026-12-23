@@ -17,6 +17,7 @@ Prints "LANGUAGE xx", "PROGRESS done total" and "DONE captions words" lines for 
 Written by the Comskip Commercial Segments plugin; it overwrites this file on each install.
 """
 import argparse
+import os
 import sys
 import time
 import wave
@@ -78,6 +79,8 @@ def captions(words):
 
 SPEAKER_MIN = 0.8   # seconds of speech needed to judge a voice
 SPEAKER_SAME = 0.35  # voice likeness (cosine) below this: another speaker
+SPEAKER_MODEL_URL = ("https://github.com/k2-fsa/sherpa-onnx/releases/download/"
+                     "speaker-recongition-models/3dspeaker_speech_eres2net_sv_en_voxceleb_16k.onnx")
 
 
 def mark_speakers(cues, samples, model, threshold, threads):
@@ -235,9 +238,19 @@ def main():
     p.add_argument("--threads", type=int, default=8)
     p.add_argument("--download")
     p.add_argument("--speakers", help="speaker-embedding model (.onnx): dashes at speaker changes")
+    p.add_argument("--download-speakers", metavar="PATH", help="fetch the speaker-embedding model to PATH")
     p.add_argument("--speaker-threshold", type=float, default=SPEAKER_SAME)
     p.add_argument("--engine", help="caption engine address, e.g. http://127.0.0.1:6503")
     a = p.parse_args()
+
+    if a.download_speakers:
+        import urllib.request
+        os.makedirs(os.path.dirname(a.download_speakers) or ".", exist_ok=True)
+        tmp = a.download_speakers + ".tmp"
+        urllib.request.urlretrieve(SPEAKER_MODEL_URL, tmp)
+        os.replace(tmp, a.download_speakers)
+        print(f"DOWNLOADED {a.download_speakers}", flush=True)
+        return
 
     from faster_whisper import WhisperModel
 
@@ -306,6 +319,14 @@ def main():
                 words.append((start, end, t))
 
     cues = [[c[0][0], c[-1][1], " ".join(x[2] for x in c)] for c in captions(words)]
+    if a.speakers:
+        try:
+            import sherpa_onnx  # noqa: F401
+            if not os.path.isfile(a.speakers):
+                raise FileNotFoundError(a.speakers)
+        except Exception as e:  # captions without dashes rather than none
+            print(f"SPEAKERS unavailable: {e}", flush=True)
+            a.speakers = None
     if a.speakers:
         cues = [[s, e, t if pair else wrap(t)] for s, e, t, pair in
                 mark_speakers(cues, samples, a.speakers, a.speaker_threshold, a.threads)]

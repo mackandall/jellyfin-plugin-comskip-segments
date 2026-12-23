@@ -543,6 +543,11 @@ public sealed class CaptionService : IHostedService, IDisposable
             {
                 args.AddRange(new[] { "--engine", engine });
             }
+
+            if (cfg.AiCaptionSpeakers && await _installer.EnsureSpeakersAsync(cfg.AiCaptionPythonPath, ct).ConfigureAwait(false) is { } speakers)
+            {
+                args.AddRange(new[] { "--speakers", speakers });
+            }
             var nice = File.Exists("/usr/bin/nice") ? "/usr/bin/nice" : null;
             if (nice is not null)
             {

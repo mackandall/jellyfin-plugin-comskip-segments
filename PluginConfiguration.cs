@@ -541,6 +541,13 @@ public class PluginConfiguration : BasePluginConfiguration
     /// </summary>
     public bool AiCaptionsBesideLiveCaptions { get; set; } = true;
 
+    /// <summary>
+    /// Speaker dashes, broadcast style: a caption where another voice starts begins with
+    /// "- ", and two short lines of different speakers can share one caption. Voices are told
+    /// apart, not named (sherpa-onnx and a small voice model, fetched on first use).
+    /// </summary>
+    public bool AiCaptionSpeakers { get; set; } = true;
+
     /// <summary>Hold written captions while BroadcastHub writes live captions on this machine.</summary>
     public bool AiCaptionsWaitForLiveCaptions { get; set; } = true;
 

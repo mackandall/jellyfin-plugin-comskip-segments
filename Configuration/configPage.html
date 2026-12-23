@@ -245,6 +245,12 @@
                     </div>
 
                     <label class="checkboxContainer">
+                        <input id="AiCaptionSpeakers" name="AiCaptionSpeakers" type="checkbox" is="emby-checkbox" />
+                        <span>Mark speaker changes</span>
+                    </label>
+                    <div class="fieldDescription" style="margin-bottom:1em;">Like broadcast captions: when another voice starts, the caption begins with "- ", and two short lines from different speakers can share one caption. Voices are told apart, not named. The first time, it fetches a small voice model (26 MB); it adds a few seconds an episode on the processor.</div>
+
+                    <label class="checkboxContainer">
                         <input id="AiCaptionsBesideLiveCaptions" name="AiCaptionsBesideLiveCaptions" type="checkbox" is="emby-checkbox" />
                         <span>Also caption recordings that have live AI captions</span>
                     </label>
@@ -761,6 +767,7 @@
                 page.querySelector("#AiCaptionLanguage").value = config.AiCaptionLanguage || "en";
                 page.querySelector("#AiCaptionThreads").value = config.AiCaptionThreads || 8;
                 page.querySelector("#AiCaptionChannelBlockList").value = config.AiCaptionChannelBlockList || "";
+                page.querySelector("#AiCaptionSpeakers").checked = config.AiCaptionSpeakers !== false;
                 page.querySelector("#AiCaptionsBesideLiveCaptions").checked = config.AiCaptionsBesideLiveCaptions !== false;
                 page.querySelector("#AiCaptionsWaitForLiveCaptions").checked = config.AiCaptionsWaitForLiveCaptions !== false;
                 page.querySelector("#AiCaptionEngineUrl").value = config.AiCaptionEngineUrl || "";
@@ -1303,6 +1310,7 @@
                         var aiThreads = parseInt(page.querySelector("#AiCaptionThreads").value, 10);
                         config.AiCaptionThreads = isNaN(aiThreads) || aiThreads < 1 ? 8 : aiThreads;
                         config.AiCaptionChannelBlockList = page.querySelector("#AiCaptionChannelBlockList").value;
+                        config.AiCaptionSpeakers = page.querySelector("#AiCaptionSpeakers").checked;
                         config.AiCaptionsBesideLiveCaptions = page.querySelector("#AiCaptionsBesideLiveCaptions").checked;
                         config.AiCaptionsWaitForLiveCaptions = page.querySelector("#AiCaptionsWaitForLiveCaptions").checked;
                         config.AiCaptionEngineUrl = page.querySelector("#AiCaptionEngineUrl").value.trim();

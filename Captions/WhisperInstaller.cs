@@ -22,6 +22,9 @@ namespace Jellyfin.Plugin.ComskipSegments.Captions;
 public sealed class WhisperInstaller
 {
     public const string FasterWhisperVersion = "1.2.1";
+
+    /// <summary>sherpa-onnx tells voices apart for the speaker dashes.</summary>
+    public const string SherpaOnnxVersion = "2.0.4";
     private const string ScriptResource = "Jellyfin.Plugin.ComskipSegments.Captions.caption_srt.py";
 
     private readonly ILogger<WhisperInstaller> _logger;
@@ -46,6 +49,68 @@ public sealed class WhisperInstaller
 
     /// <summary>The caption script, rewritten from the plugin on each start so it matches this version.</summary>
     public string ScriptPath => Path.Combine(Folder, "caption_srt.py");
+
+    /// <summary>The speaker-embedding model (26 MB) for the speaker dashes.</summary>
+    public string SpeakerModelPath => Path.Combine(ModelFolder, "speakers", "3dspeaker_en_voxceleb.onnx");
+
+    private readonly SemaphoreSlim _speakerGate = new(1, 1);
+    private bool _speakersReady;
+    private DateTime _speakersFailedAt = DateTime.MinValue;
+
+    /// <summary>
+    /// Makes sure the speaker pieces are there (sherpa-onnx in the Python environment and the
+    /// voice model), installing what's missing; the plugin's own folder, so no admin rights.
+    /// Returns the model's path, or null when they can't be had (tried again after an hour).
+    /// </summary>
+    public async Task<string?> EnsureSpeakersAsync(string python, CancellationToken ct)
+    {
+        await _speakerGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (_speakersReady && File.Exists(SpeakerModelPath))
+            {
+                return SpeakerModelPath;
+            }
+
+            if (DateTime.UtcNow - _speakersFailedAt < TimeSpan.FromHours(1))
+            {
+                return null;
+            }
+
+            var check = await RunAsync(python, new[] { "-c", "import sherpa_onnx" }, TimeSpan.FromMinutes(1)).ConfigureAwait(false);
+            if (check.Code != 0)
+            {
+                _logger.LogInformation("AI captions: installing sherpa-onnx {Version} for speaker dashes", SherpaOnnxVersion);
+                var pip = await RunAsync(python, new[] { "-m", "pip", "install", "--disable-pip-version-check", "--no-input", "sherpa-onnx==" + SherpaOnnxVersion }, TimeSpan.FromMinutes(10)).ConfigureAwait(false);
+                if (pip.Code != 0)
+                {
+                    _logger.LogWarning("AI captions: installing sherpa-onnx failed, captions go without speaker dashes: {Tail}", Last(pip.Tail));
+                    _speakersFailedAt = DateTime.UtcNow;
+                    return null;
+                }
+            }
+
+            if (!File.Exists(SpeakerModelPath))
+            {
+                WriteScript();
+                _logger.LogInformation("AI captions: downloading the speaker model to {Path}", SpeakerModelPath);
+                var dl = await RunAsync(python, new[] { ScriptPath, "--download-speakers", SpeakerModelPath }, TimeSpan.FromMinutes(10)).ConfigureAwait(false);
+                if (dl.Code != 0 || !File.Exists(SpeakerModelPath))
+                {
+                    _logger.LogWarning("AI captions: downloading the speaker model failed, captions go without speaker dashes: {Tail}", Last(dl.Tail));
+                    _speakersFailedAt = DateTime.UtcNow;
+                    return null;
+                }
+            }
+
+            _speakersReady = true;
+            return SpeakerModelPath;
+        }
+        finally
+        {
+            _speakerGate.Release();
+        }
+    }
 
     public static bool IsInstalled(PluginConfiguration cfg) =>
         !string.IsNullOrWhiteSpace(cfg.AiCaptionPythonPath) && File.Exists(cfg.AiCaptionPythonPath);
@@ -136,6 +201,12 @@ public sealed class WhisperInstaller
             {
                 Step("Downloading the model failed: " + Last(dl.Tail));
                 return;
+            }
+
+            if (cfg.AiCaptionSpeakers)
+            {
+                Step("Getting the speaker pieces (sherpa-onnx and a 26 MB voice model)");
+                await EnsureSpeakersAsync(python, CancellationToken.None).ConfigureAwait(false);
             }
 
             cfg.AiCaptionPythonPath = python;
