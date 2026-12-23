@@ -276,8 +276,7 @@ public sealed class CaptionService : IHostedService, IDisposable
 
             if (_records.TryGetValue(itemId, out var rec))
             {
-                // Written for a file since replaced (a re-record): as good as none.
-                var current = _library.GetItemById(itemId)?.Path is not { } p || Length(p) == rec.MediaLength;
+                var current = StillHolds(rec, _library.GetItemById(itemId)?.Path);
                 return new ItemStatus(current || rec.Status == StatusFailed ? rec.Status : "none", 0, rec.Message, installed);
             }
 
@@ -291,8 +290,27 @@ public sealed class CaptionService : IHostedService, IDisposable
         lock (_lock)
         {
             return _records.TryGetValue(itemId, out var done) && done.Status != StatusFailed
-                && (_library.GetItemById(itemId)?.Path is not { } path || Length(path) == done.MediaLength);
+                && StillHolds(done, _library.GetItemById(itemId)?.Path);
         }
+    }
+
+    // A record still holds unless written for a file since replaced (a re-record), or skipped
+    // for a subtitle file that has since gone: then it's as good as none.
+    private static bool StillHolds(CaptionRecord rec, string? path)
+    {
+        if (path is null)
+        {
+            return true;
+        }
+
+        if (Length(path) != rec.MediaLength)
+        {
+            return false;
+        }
+
+        return !(rec.Status == StatusHasCaptions
+            && rec.Message.StartsWith(SubtitleFileReason, StringComparison.Ordinal)
+            && !SrtFile.SubtitlesBeside(path).Any());
     }
 
     // Times real time, from what this server has done: 8 threads of an i5-13600K manage ~6–10x.
@@ -556,13 +574,15 @@ public sealed class CaptionService : IHostedService, IDisposable
         }
     }
 
+    private const string SubtitleFileReason = "Has a subtitle file beside it";
+
     /// <summary>Why it already has captions (a subtitle track or file), or null.</summary>
     private string? HasCaptions(Video item, string path, string? ours)
     {
         var other = SrtFile.SubtitlesBeside(path).FirstOrDefault(f => !string.Equals(f, ours, StringComparison.Ordinal));
         if (other is not null)
         {
-            return $"Has a subtitle file beside it ({Path.GetFileName(other)}).";
+            return $"{SubtitleFileReason} ({Path.GetFileName(other)}).";
         }
 
         try
