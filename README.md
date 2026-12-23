@@ -471,7 +471,9 @@ What gets captioned:
   subtitle file beside it is left alone. *Channels never captioned* skips channels you don't
   want (music channels, say).
 - Comskip's show and channel filters don't apply, so commercial-free channels get captions
-  too. On channels Comskip scans, captioning waits for Comskip and leaves the breaks out.
+  too. On channels Comskip scans, captioning waits for Comskip. The whole recording is captioned,
+  ads included; *Leave commercials out of captions* skips Comskip's breaks instead (faster, but a
+  break marked over the show leaves that dialogue uncaptioned).
   Cutting commercials out or trimming the start moves the captions to match.
 - **Write captions** in a recording's or show's `…` menu (web, and the JDVR client) does one
   recording or a whole show now. **Caption older recordings** queues the recordings from

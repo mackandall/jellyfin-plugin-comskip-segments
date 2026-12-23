@@ -506,7 +506,7 @@ public class PluginConfiguration : BasePluginConfiguration
     /// in the video, no subtitle track, no subtitle file beside it) gets a
     /// <c>&lt;name&gt;.&lt;language&gt;.srt</c> written by Whisper (faster-whisper, on the
     /// processor). Not limited by Comskip's show/channel lists, so commercial-free channels get
-    /// captions too; on channels Comskip scans, it waits for Comskip and skips the commercials.
+    /// captions too; on channels Comskip scans, it waits for Comskip (see AiCaptionsSkipCommercials).
     /// Off by default: it takes a while (a two-hour movie ~11 min on 8 threads of an i5-13600K).
     /// </summary>
     public bool EnableAiCaptions { get; set; }
@@ -547,6 +547,13 @@ public class PluginConfiguration : BasePluginConfiguration
     /// apart, not named (sherpa-onnx and a small voice model, fetched on first use).
     /// </summary>
     public bool AiCaptionSpeakers { get; set; } = true;
+
+    /// <summary>
+    /// Leave Comskip's commercial breaks out of the captions (less to listen to). Off by
+    /// default: where Comskip marks part of the show as a break, that dialogue would get no
+    /// captions, and broadcast captions caption the ads too.
+    /// </summary>
+    public bool AiCaptionsSkipCommercials { get; set; }
 
     /// <summary>Hold written captions while BroadcastHub writes live captions on this machine.</summary>
     public bool AiCaptionsWaitForLiveCaptions { get; set; } = true;

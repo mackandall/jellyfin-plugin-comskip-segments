@@ -251,6 +251,12 @@
                     <div class="fieldDescription" style="margin-bottom:1em;">Like broadcast captions: when another voice starts, the caption begins with "- ", and two short lines from different speakers can share one caption. Voices are told apart, not named. The first time, it fetches a small voice model (26 MB); it adds a few seconds an episode on the processor.</div>
 
                     <label class="checkboxContainer">
+                        <input id="AiCaptionsSkipCommercials" name="AiCaptionsSkipCommercials" type="checkbox" is="emby-checkbox" />
+                        <span>Leave commercials out of captions</span>
+                    </label>
+                    <div class="fieldDescription" style="margin-bottom:1em;">When on, Comskip's breaks get no captions: a little faster, but where Comskip marks part of the show as a commercial, that dialogue goes uncaptioned too. When off, the whole recording is captioned, ads included, as broadcast captions are. (Captions still wait for Comskip, and follow cuts and trims.)</div>
+
+                    <label class="checkboxContainer">
                         <input id="AiCaptionsBesideLiveCaptions" name="AiCaptionsBesideLiveCaptions" type="checkbox" is="emby-checkbox" />
                         <span>Also caption recordings that have live AI captions</span>
                     </label>
@@ -768,6 +774,7 @@
                 page.querySelector("#AiCaptionThreads").value = config.AiCaptionThreads || 8;
                 page.querySelector("#AiCaptionChannelBlockList").value = config.AiCaptionChannelBlockList || "";
                 page.querySelector("#AiCaptionSpeakers").checked = config.AiCaptionSpeakers !== false;
+                page.querySelector("#AiCaptionsSkipCommercials").checked = !!config.AiCaptionsSkipCommercials;
                 page.querySelector("#AiCaptionsBesideLiveCaptions").checked = config.AiCaptionsBesideLiveCaptions !== false;
                 page.querySelector("#AiCaptionsWaitForLiveCaptions").checked = config.AiCaptionsWaitForLiveCaptions !== false;
                 page.querySelector("#AiCaptionEngineUrl").value = config.AiCaptionEngineUrl || "";
@@ -1311,6 +1318,7 @@
                         config.AiCaptionThreads = isNaN(aiThreads) || aiThreads < 1 ? 8 : aiThreads;
                         config.AiCaptionChannelBlockList = page.querySelector("#AiCaptionChannelBlockList").value;
                         config.AiCaptionSpeakers = page.querySelector("#AiCaptionSpeakers").checked;
+                        config.AiCaptionsSkipCommercials = page.querySelector("#AiCaptionsSkipCommercials").checked;
                         config.AiCaptionsBesideLiveCaptions = page.querySelector("#AiCaptionsBesideLiveCaptions").checked;
                         config.AiCaptionsWaitForLiveCaptions = page.querySelector("#AiCaptionsWaitForLiveCaptions").checked;
                         config.AiCaptionEngineUrl = page.querySelector("#AiCaptionEngineUrl").value.trim();

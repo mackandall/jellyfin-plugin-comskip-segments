@@ -527,7 +527,7 @@ public sealed class CaptionService : IHostedService, IDisposable
                 return false;
             }
 
-            var skip = Skips(item.Id);
+            var skip = Skips(item.Id, cfg.AiCaptionsSkipCommercials);
             await File.WriteAllLinesAsync(edl, skip.Select(b => string.Create(CultureInfo.InvariantCulture, $"{b.Start:F2}\t{b.End:F2}\t0")), ct).ConfigureAwait(false);
 
             SetStage("Writing captions", 0);
@@ -787,11 +787,16 @@ public sealed class CaptionService : IHostedService, IDisposable
     }
 
     /// <summary>What Whisper skips: the commercial breaks, and what comes before a marked program start.</summary>
-    private List<(double Start, double End)> Skips(Guid itemId)
+    /// <summary>
+    /// What the captions leave out: the part before a program-start marker, and Comskip's
+    /// breaks when <paramref name="commercials"/> (a break marked over the show would lose
+    /// its dialogue's captions, so that's a setting, off by default).
+    /// </summary>
+    private List<(double Start, double End)> Skips(Guid itemId, bool commercials)
     {
         var list = new List<(double Start, double End)>();
         var store = _services.GetRequiredService<DetectionStore>();
-        if (store.TryGet(itemId, out var record) && record.Status == DetectionStatus.Detected)
+        if (commercials && store.TryGet(itemId, out var record) && record.Status == DetectionStatus.Detected)
         {
             list.AddRange(record.Breaks.Select(b => (b.StartTicks / 1e7, b.EndTicks / 1e7)));
         }
