@@ -901,6 +901,16 @@ public sealed class DetectionManager : BackgroundService
     /// <summary>True if the item is queued or currently being processed.</summary>
     public bool IsInFlight(Guid itemId) => _inFlight.ContainsKey(itemId);
 
+    /// <summary>Queued, running, or waiting for its recording to finish: Comskip may still change its breaks or file.</summary>
+    public bool IsPending(Guid itemId) => _inFlight.ContainsKey(itemId) || _requeueScheduled.ContainsKey(itemId);
+
+    /// <summary>The recording's channel (cache by path, else the guide by name), for the AI captions' channel list.</summary>
+    internal ChannelResolver.ChannelInfo? ChannelOf(BaseItem item)
+    {
+        var name = (item as MediaBrowser.Controller.Entities.TV.Episode)?.SeriesName;
+        return ResolveChannel(item, string.IsNullOrWhiteSpace(name) ? item.Name : name);
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         _stoppingToken = stoppingToken;

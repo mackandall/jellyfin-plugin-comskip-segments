@@ -198,6 +198,70 @@
                 </div>
 
                 <div class="verticalSection">
+                    <h2>AI captions</h2>
+                    <div class="fieldDescription" style="margin-bottom:1em;">Captions for recordings that come without any, such as HDMI capture (Magewell) and some streaming channels: after a recording finishes, Whisper listens to it on the server's processor and writes a <code>&lt;name&gt;.en.srt</code> beside it, which players list as "English – SUBRIP – External". A recording that already has captions (CC1 in the video, a subtitle track, or a subtitle file beside it) is left alone. This doesn't follow Comskip's show and channel filters, so commercial-free channels get captions too. On channels Comskip scans, captioning waits for Comskip and leaves the commercials out. Cutting commercials out or trimming the start moves the captions to match. A two-hour movie takes about 11 minutes on 8 threads of an i5-13600K.</div>
+
+                    <div style="margin-bottom:1.5em;">
+                        <div id="WhisperStatus" class="fieldDescription" style="font-size:1.05em;margin-bottom:0.6em;">Checking for Whisper...</div>
+                        <button id="InstallWhisperBtn" type="button" is="emby-button" class="raised block">
+                            <span id="InstallWhisperLabel">Install Whisper</span>
+                        </button>
+                        <div id="InstallWhisperResult" class="fieldDescription" style="margin-top:0.5em;white-space:pre-line;"></div>
+                        <div class="fieldDescription">Installs <a is="emby-linkbutton" class="button-link" href="https://github.com/SYSTRAN/faster-whisper" target="_blank">faster-whisper</a> into a Python environment in Jellyfin's data folder (<code>whisper</code>) and downloads the model chosen below (about 1.6 GB). Needs python3 with venv on the server (Debian/Ubuntu: <code>sudo apt install python3-venv</code>). Takes a few minutes.</div>
+                    </div>
+
+                    <label class="checkboxContainer">
+                        <input id="EnableAiCaptions" name="EnableAiCaptions" type="checkbox" is="emby-checkbox" />
+                        <span>Write captions for recordings that have none</span>
+                    </label>
+
+                    <div class="selectContainer">
+                        <label class="selectLabel" for="AiCaptionModel">Model</label>
+                        <select is="emby-select" id="AiCaptionModel" name="AiCaptionModel" class="emby-select-withcolor emby-select">
+                            <option value="large-v3-turbo">large-v3-turbo (recommended)</option>
+                            <option value="large-v3">large-v3 (a little better, about 3 times slower)</option>
+                            <option value="medium">medium (faster, more mistakes)</option>
+                            <option value="small">small (fastest, most mistakes)</option>
+                        </select>
+                        <div class="fieldDescription">A model not yet downloaded is fetched the first time it's used.</div>
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="AiCaptionLanguage">Language</label>
+                        <input id="AiCaptionLanguage" name="AiCaptionLanguage" type="text" is="emby-input" />
+                        <div class="fieldDescription">The spoken language's two-letter code (en, fr, es, …), or <code>auto</code> to have Whisper tell from the first half minute. It also names the file (<code>.en.srt</code>).</div>
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="AiCaptionThreads">Processor threads</label>
+                        <input id="AiCaptionThreads" name="AiCaptionThreads" type="number" min="1" max="64" step="1" is="emby-input" />
+                        <div class="fieldDescription">How many threads Whisper may use. It runs at low priority, so playback and recording come first.</div>
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="AiCaptionChannelBlockList">Channels never captioned</label>
+                        <textarea id="AiCaptionChannelBlockList" name="AiCaptionChannelBlockList" rows="3" class="emby-input"></textarea>
+                        <div class="fieldDescription">One channel name or number a line; <code>*</code> and <code>?</code> wildcards work. For channels whose captions you don't want, such as music channels.</div>
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="AiCaptionPythonPath">Python with faster-whisper</label>
+                        <input id="AiCaptionPythonPath" name="AiCaptionPythonPath" type="text" is="emby-input" />
+                        <div class="fieldDescription">Filled in by Install Whisper. Or point it at your own Python that has faster-whisper.</div>
+                    </div>
+
+                    <div class="inputContainer" style="margin-top:1em;">
+                        <label class="inputLabel inputLabelUnfocused" for="CaptionItemId">Item ID</label>
+                        <input id="CaptionItemId" name="CaptionItemId" type="text" is="emby-input" placeholder="e.g. 1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d" />
+                    </div>
+                    <button id="CaptionRunBtn" type="button" is="emby-button" class="raised block" style="margin-top:0.5em;">
+                        <span>Write captions for this recording</span>
+                    </button>
+                    <div class="fieldDescription">Ignores the channel list above; a recording that has captions of its own is still left alone.</div>
+                    <div id="CaptionQueue" class="fieldDescription" style="margin-top:0.8em;white-space:pre-line;"></div>
+                </div>
+
+                <div class="verticalSection">
                     <h2>Audio format trim</h2>
                     <div class="fieldDescription" style="margin-bottom:1em;">Some broadcast recordings open (and/or close) with a different audio channel layout than the movie itself — e.g. a network preview/bumper block in 2.0 stereo before a movie broadcast in 5.1. Because Jellyfin determines a file's audio channel count by probing from the start, that leading junk makes the whole recording read as 2.0 even though the movie is 5.1. This scans the primary audio stream across the whole file, finds the channel-format run that contains the recording's own midpoint (correctly surviving DVR pre-roll padding that starts mid-way through a differently-formatted previous program), and can cut whatever's outside that run. Unlike commercial-skip segments, this can rewrite the recording file — off by default.</div>
 
@@ -658,6 +722,12 @@
                 page.querySelector("#BadgeShowSummary").checked = config.BadgeShowSummary !== false;
                 page.querySelector("#AutoInstallWebOverlay").checked = config.AutoInstallWebOverlay !== false;
                 page.querySelector("#EnableAudioFormatTrim").checked = !!config.EnableAudioFormatTrim;
+                page.querySelector("#EnableAiCaptions").checked = !!config.EnableAiCaptions;
+                page.querySelector("#AiCaptionModel").value = config.AiCaptionModel || "large-v3-turbo";
+                page.querySelector("#AiCaptionLanguage").value = config.AiCaptionLanguage || "en";
+                page.querySelector("#AiCaptionThreads").value = config.AiCaptionThreads || 8;
+                page.querySelector("#AiCaptionChannelBlockList").value = config.AiCaptionChannelBlockList || "";
+                page.querySelector("#AiCaptionPythonPath").value = config.AiCaptionPythonPath || "";
                 page.querySelector("#AudioTrimAutomaticApply").checked = !!config.AudioTrimAutomaticApply;
                 page.querySelector("#AudioTrimKeepOriginal").checked = config.AudioTrimKeepOriginal === true;
                 page.querySelector("#TrimUndoDays").value = config.TrimUndoDays != null ? config.TrimUndoDays : 7;
@@ -774,9 +844,76 @@
                 recPage.querySelector("#RecordingsPath").addEventListener("input", function () { showRecordingFolders(recPage); });
             })();
 
+            // AI captions: Whisper's install state, the queue, and one recording on request.
+            var whisperPoll = null;
+            function showWhisper(page) {
+                var status = page.querySelector("#WhisperStatus");
+                var out = page.querySelector("#InstallWhisperResult");
+                var btn = page.querySelector("#InstallWhisperBtn");
+                ApiClient.ajax({ type: "GET", url: ApiClient.getUrl("ComskipSegments/Captions/Install"), dataType: "json" }).then(function (r) {
+                    status.textContent = r.Installed ? "\u2713 Whisper is installed (" + r.PythonPath + ")." : "Whisper isn't installed yet.";
+                    page.querySelector("#InstallWhisperLabel").textContent = r.Installed ? "Reinstall Whisper" : "Install Whisper";
+                    btn.classList.toggle("button-submit", !r.Installed);
+                    btn.disabled = r.Running;
+                    if (r.Running || r.Ok !== null) { out.textContent = (r.Running ? "\u23f3 " : "") + r.Step; }
+                    if (r.Ok && !r.Running) { page.querySelector("#AiCaptionPythonPath").value = r.PythonPath || ""; }
+                    clearTimeout(whisperPoll);
+                    if (r.Running) { whisperPoll = setTimeout(function () { showWhisper(page); }, 3000); }
+                }).catch(function () { status.textContent = "Couldn't check for Whisper."; });
+            }
+
+            var captionPoll = null;
+            function showCaptionQueue(page) {
+                var box = page.querySelector("#CaptionQueue");
+                ApiClient.ajax({ type: "GET", url: ApiClient.getUrl("ComskipSegments/Captions/Status"), dataType: "json" }).then(function (r) {
+                    var lines = [];
+                    if (r.Running) { lines.push("Now: " + r.Running.Name + " \u2014 " + r.Running.Stage + (r.Running.Percent ? " " + r.Running.Percent + "%" : "")); }
+                    if (r.Waiting.length) { lines.push(r.Waiting.length + " waiting."); }
+                    var words = { "written": "\u2713 captions written", "has-captions": "has its own captions", "skipped": "skipped", "failed": "\u2717 failed" };
+                    if (r.Recent.length) {
+                        lines.push("Recent:");
+                        r.Recent.forEach(function (kv) {
+                            var v = kv.Value;
+                            lines.push("\u2022 " + (v.Name || kv.Key) + ": " + (words[v.Status] || v.Status) + " \u2014 " + v.Message);
+                        });
+                    }
+                    box.textContent = lines.join("\n");
+                    clearTimeout(captionPoll);
+                    if (document.body.contains(box)) { captionPoll = setTimeout(function () { showCaptionQueue(page); }, r.Running ? 5000 : 30000); }
+                }).catch(function () { box.textContent = ""; });
+            }
+
+            document.querySelector("#InstallWhisperBtn").addEventListener("click", function () {
+                var page = document.querySelector("#ComskipSegmentsConfigPage");
+                var out = page.querySelector("#InstallWhisperResult");
+                // The model to download is the one chosen on the page, so save it first.
+                ApiClient.getPluginConfiguration(pluginUniqueId).then(function (config) {
+                    config.AiCaptionModel = page.querySelector("#AiCaptionModel").value;
+                    return ApiClient.updatePluginConfiguration(pluginUniqueId, config);
+                }).then(function () {
+                    return ApiClient.ajax({ type: "POST", url: ApiClient.getUrl("ComskipSegments/Captions/Install"), dataType: "json" });
+                }).then(function (r) {
+                    out.textContent = r.Message;
+                    showWhisper(page);
+                }).catch(function () { out.textContent = "Installing Whisper failed (the server didn't answer)."; });
+            });
+
+            document.querySelector("#CaptionRunBtn").addEventListener("click", function () {
+                var page = document.querySelector("#ComskipSegmentsConfigPage");
+                var id = (page.querySelector("#CaptionItemId").value || "").trim();
+                var box = page.querySelector("#CaptionQueue");
+                if (!id) { box.textContent = "Enter an item ID first."; return; }
+                ApiClient.ajax({ type: "POST", url: ApiClient.getUrl("ComskipSegments/Captions/Run/" + id), dataType: "json" }).then(function (r) {
+                    box.textContent = r.Message;
+                    setTimeout(function () { showCaptionQueue(page); }, 1500);
+                }).catch(function () { box.textContent = "No recording with that ID."; });
+            });
+
             document.querySelector("#ComskipSegmentsConfigPage").addEventListener("pageshow", function () {
                 showComskipInfo(this);
                 showWebOverlay(this);
+                showWhisper(this);
+                showCaptionQueue(this);
             });
 
             document.querySelector("#InstallComskipBtn").addEventListener("click", function () {
@@ -1095,6 +1232,13 @@
                         config.BadgeShowSummary = page.querySelector("#BadgeShowSummary").checked;
                         config.AutoInstallWebOverlay = page.querySelector("#AutoInstallWebOverlay").checked;
                         config.EnableAudioFormatTrim = page.querySelector("#EnableAudioFormatTrim").checked;
+                        config.EnableAiCaptions = page.querySelector("#EnableAiCaptions").checked;
+                        config.AiCaptionModel = page.querySelector("#AiCaptionModel").value;
+                        config.AiCaptionLanguage = page.querySelector("#AiCaptionLanguage").value || "en";
+                        var aiThreads = parseInt(page.querySelector("#AiCaptionThreads").value, 10);
+                        config.AiCaptionThreads = isNaN(aiThreads) || aiThreads < 1 ? 8 : aiThreads;
+                        config.AiCaptionChannelBlockList = page.querySelector("#AiCaptionChannelBlockList").value;
+                        config.AiCaptionPythonPath = page.querySelector("#AiCaptionPythonPath").value;
                         config.AudioTrimAutomaticApply = page.querySelector("#AudioTrimAutomaticApply").checked;
                         config.AudioTrimKeepOriginal = page.querySelector("#AudioTrimKeepOriginal").checked;
                         var undoDays = parseInt(page.querySelector("#TrimUndoDays").value, 10);

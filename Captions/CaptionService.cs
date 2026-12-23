@@ -1,0 +1,644 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Jellyfin.Plugin.ComskipSegments.AudioTrim;
+using Jellyfin.Plugin.ComskipSegments.Comskip;
+using Jellyfin.Plugin.ComskipSegments.Configuration;
+using Jellyfin.Plugin.ComskipSegments.Detection;
+using MediaBrowser.Common.Configuration;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.MediaEncoding;
+using MediaBrowser.Controller.Providers;
+using MediaBrowser.Model.Entities;
+using MediaBrowser.Model.IO;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+namespace Jellyfin.Plugin.ComskipSegments.Captions;
+
+/// <summary>
+/// AI captions (see <see cref="PluginConfiguration.EnableAiCaptions"/>): a queue of recordings,
+/// one at a time, each checked for captions of its own and, if it has none, transcribed by
+/// Whisper into a &lt;name&gt;.&lt;language&gt;.srt beside it. A recording Comskip is still
+/// working on waits for it, so the captions skip its commercials and match its final file.
+/// The queue survives a restart; each recording's outcome is kept for the settings page.
+/// </summary>
+public sealed class CaptionService : IHostedService, IDisposable
+{
+    public const string StatusWritten = "written";
+    public const string StatusHasCaptions = "has-captions";
+    public const string StatusSkipped = "skipped";
+    public const string StatusFailed = "failed";
+
+    private static readonly TimeSpan WaitBetweenChecks = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan FirstWait = TimeSpan.FromSeconds(60);
+    private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
+
+    private readonly ILogger<CaptionService> _logger;
+    private readonly IServiceProvider _services;
+    private readonly ILibraryManager _library;
+    private readonly WhisperInstaller _installer;
+    private readonly string _queuePath;
+    private readonly string _recordsPath;
+    private readonly string _tempFolder;
+    private readonly object _lock = new();
+    private readonly List<Entry> _queue;
+    private readonly Dictionary<Guid, CaptionRecord> _records;
+    private readonly SemaphoreSlim _wake = new(0);
+    private CancellationTokenSource? _stop;
+    private Task? _worker;
+    private Running? _running;
+
+    public CaptionService(ILogger<CaptionService> logger, IServiceProvider services, ILibraryManager library, IApplicationPaths paths, WhisperInstaller installer)
+    {
+        _logger = logger;
+        _services = services;
+        _library = library;
+        _installer = installer;
+        var data = PluginDataFolder.Get(paths, logger);
+        _queuePath = Path.Combine(data, "captions-queue.json");
+        _recordsPath = Path.Combine(data, "captions.json");
+        _tempFolder = Path.Combine(installer.Folder, "tmp");
+        _queue = Load<List<Entry>>(_queuePath) ?? new List<Entry>();
+        _records = Load<Dictionary<Guid, CaptionRecord>>(_recordsPath) ?? new Dictionary<Guid, CaptionRecord>();
+    }
+
+    /// <summary>A recording waiting for captions; not before <see cref="NotBeforeUtc"/>.</summary>
+    public sealed record Entry(Guid ItemId, bool Force, DateTime AddedUtc, DateTime NotBeforeUtc, string Reason);
+
+    /// <summary>What happened to a recording's captions.</summary>
+    public sealed record CaptionRecord(string Status, string Message, string? Srt, string? Language, long MediaLength, DateTime UpdatedUtc, string? Name);
+
+    public sealed record RunningInfo(Guid ItemId, string Name, string Stage, int Percent, DateTime StartedUtc);
+
+    public sealed record StatusInfo(bool Enabled, bool Installed, RunningInfo? Running, IReadOnlyList<Entry> Waiting, IReadOnlyList<KeyValuePair<Guid, CaptionRecord>> Recent);
+
+    private sealed class Running
+    {
+        public Guid ItemId { get; init; }
+
+        public string Name { get; init; } = string.Empty;
+
+        public string Stage { get; set; } = string.Empty;
+
+        public int Percent { get; set; }
+
+        public DateTime StartedUtc { get; init; } = DateTime.UtcNow;
+    }
+
+    private static PluginConfiguration Config => Plugin.Instance!.Configuration;
+
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        _stop = new CancellationTokenSource();
+        try
+        {
+            if (Directory.Exists(_tempFolder))
+            {
+                Directory.Delete(_tempFolder, recursive: true); // left by a run the server stopped
+            }
+
+            if (WhisperInstaller.IsInstalled(Config))
+            {
+                _installer.WriteScript(); // the script that came with this plugin version
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "AI captions: couldn't tidy {Folder}", _installer.Folder);
+        }
+
+        _worker = Task.Run(() => WorkerAsync(_stop.Token));
+        return Task.CompletedTask;
+    }
+
+    public async Task StopAsync(CancellationToken cancellationToken)
+    {
+        _stop?.Cancel();
+        if (_worker is not null)
+        {
+            await Task.WhenAny(_worker, Task.Delay(TimeSpan.FromSeconds(10), cancellationToken)).ConfigureAwait(false);
+        }
+    }
+
+    public void Dispose()
+    {
+        _stop?.Dispose();
+        _wake.Dispose();
+    }
+
+    /// <summary>
+    /// Queues a recording. Automatic (not <paramref name="force"/>): only when AI captions are on
+    /// and it hasn't had its turn yet (written for this same file, or found to have captions).
+    /// </summary>
+    public bool Enqueue(Guid itemId, bool force, string reason)
+    {
+        var cfg = Config;
+        if (!force && !cfg.EnableAiCaptions)
+        {
+            return false;
+        }
+
+        lock (_lock)
+        {
+            if (!force && _records.TryGetValue(itemId, out var done) && done.Status != StatusFailed
+                && (_library.GetItemById(itemId)?.Path is not { } path || Length(path) == done.MediaLength))
+            {
+                return false;
+            }
+
+            if (_running?.ItemId == itemId || _queue.Any(e => e.ItemId == itemId))
+            {
+                return true;
+            }
+
+            _queue.Add(new Entry(itemId, force, DateTime.UtcNow, DateTime.UtcNow + (force ? TimeSpan.Zero : FirstWait), reason));
+            SaveQueue();
+        }
+
+        _wake.Release();
+        return true;
+    }
+
+    public StatusInfo Status()
+    {
+        lock (_lock)
+        {
+            var r = _running is { } x ? new RunningInfo(x.ItemId, x.Name, x.Stage, x.Percent, x.StartedUtc) : null;
+            var recent = _records.OrderByDescending(kv => kv.Value.UpdatedUtc).Take(15).ToList();
+            return new StatusInfo(Config.EnableAiCaptions, WhisperInstaller.IsInstalled(Config), r, _queue.ToList(), recent);
+        }
+    }
+
+    /// <summary>The record for a recording, if it has had its turn.</summary>
+    public bool TryGet(Guid itemId, out CaptionRecord record)
+    {
+        lock (_lock)
+        {
+            return _records.TryGetValue(itemId, out record!);
+        }
+    }
+
+    private async Task WorkerAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            Entry? next;
+            TimeSpan wait;
+            lock (_lock)
+            {
+                var now = DateTime.UtcNow;
+                next = _queue.Where(e => e.NotBeforeUtc <= now).OrderBy(e => e.AddedUtc).FirstOrDefault();
+                wait = next is null && _queue.Count > 0
+                    ? _queue.Min(e => e.NotBeforeUtc) - now
+                    : TimeSpan.FromMinutes(10);
+            }
+
+            if (next is null)
+            {
+                try
+                {
+                    await _wake.WaitAsync(wait < TimeSpan.FromSeconds(1) ? TimeSpan.FromSeconds(1) : wait, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+
+                continue;
+            }
+
+            if (!Config.EnableAiCaptions && !next.Force)
+            {
+                // Turned off: the queue stays for when it's turned on again.
+                try
+                {
+                    await _wake.WaitAsync(TimeSpan.FromMinutes(5), ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+
+                continue;
+            }
+
+            bool keep;
+            try
+            {
+                keep = await ProcessAsync(next, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                return; // the server is stopping: it stays queued for the next start
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "AI captions failed for {ItemId}", next.ItemId);
+                Record(next.ItemId, StatusFailed, ex.Message, null, null, 0, null);
+                keep = false;
+            }
+            finally
+            {
+                lock (_lock)
+                {
+                    _running = null;
+                }
+            }
+
+            lock (_lock)
+            {
+                _queue.RemoveAll(e => e.ItemId == next.ItemId);
+                if (keep)
+                {
+                    _queue.Add(next with { NotBeforeUtc = DateTime.UtcNow + WaitBetweenChecks });
+                }
+
+                SaveQueue();
+            }
+        }
+    }
+
+    /// <summary>One recording's turn. True: not now (it's busy elsewhere), check again later.</summary>
+    private async Task<bool> ProcessAsync(Entry entry, CancellationToken ct)
+    {
+        var cfg = Config;
+        if (_library.GetItemById(entry.ItemId) is not Video item || item.Path is not { } path || !File.Exists(path))
+        {
+            lock (_lock)
+            {
+                _records.Remove(entry.ItemId);
+                SaveRecords();
+            }
+
+            return false;
+        }
+
+        var name = item is MediaBrowser.Controller.Entities.TV.Episode ep && !string.IsNullOrEmpty(ep.SeriesName) ? $"{ep.SeriesName}: {item.Name}" : item.Name;
+        var detections = _services.GetRequiredService<DetectionManager>();
+        var cuts = _services.GetRequiredService<CutTracker>();
+        if (detections.IsRecording(path) || detections.IsPending(item.Id) || cuts.IsBusy(item.Id))
+        {
+            return true; // Comskip, a cut or the recording itself isn't done with the file yet
+        }
+
+        if (!WhisperInstaller.IsInstalled(cfg))
+        {
+            Record(item.Id, StatusFailed, "Whisper isn't installed: press Install Whisper in the plugin's settings.", null, null, 0, name);
+            return false;
+        }
+
+        lock (_lock)
+        {
+            _running = new Running { ItemId = item.Id, Name = name ?? path, Stage = "Checking for captions" };
+        }
+
+        if (!entry.Force && DetectionGate.MatchingLine(cfg.AiCaptionChannelBlockList, detections.ChannelOf(item)) is { } line)
+        {
+            Record(item.Id, StatusSkipped, $"Channel matches \"{line}\" in the AI captions channel list.", null, null, Length(path), name);
+            return false;
+        }
+
+        var ours = TryGet(item.Id, out var before) ? before.Srt : null;
+        var encoder = _services.GetRequiredService<IMediaEncoder>();
+        var why = HasCaptions(item, path, ours) ?? await HasClosedCaptionsAsync(encoder.EncoderPath, path, item.RunTimeTicks, ct).ConfigureAwait(false);
+        if (why is not null)
+        {
+            Record(item.Id, StatusHasCaptions, why, null, null, Length(path), name);
+            _logger.LogInformation("AI captions not needed for {Path}: {Why}", path, why);
+            return false;
+        }
+
+        var length = Length(path);
+        var modified = File.GetLastWriteTimeUtc(path);
+        Directory.CreateDirectory(_tempFolder);
+        var stem = Path.Combine(_tempFolder, item.Id.ToString("N"));
+        var wav = stem + ".wav";
+        var edl = stem + ".edl";
+        var srt = stem + ".srt";
+        try
+        {
+            SetStage("Reading the sound", 0);
+            var (code, tail) = await RunAsync(encoder.EncoderPath, new[] { "-nostdin", "-v", "error", "-y", "-i", path, "-map", "0:a:0", "-vn", "-sn", "-dn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "wav", wav }, TimeSpan.FromMinutes(30), null, ct).ConfigureAwait(false);
+            if (code != 0 || !File.Exists(wav))
+            {
+                Record(item.Id, StatusFailed, "Couldn't read the sound: " + LastLine(tail), null, null, length, name);
+                return false;
+            }
+
+            var skip = Skips(item.Id);
+            await File.WriteAllLinesAsync(edl, skip.Select(b => string.Create(CultureInfo.InvariantCulture, $"{b.Start:F2}\t{b.End:F2}\t0")), ct).ConfigureAwait(false);
+
+            SetStage("Writing captions", 0);
+            string? language = null;
+            var seconds = Math.Max(600, (item.RunTimeTicks ?? 0) / 1e7);
+            var args = new List<string>
+            {
+                cfg.AiCaptionPythonPath, _installer.ScriptPath, wav, srt,
+                "--model", cfg.AiCaptionModel, "--language", cfg.AiCaptionLanguage, "--edl", edl,
+                "--threads", Math.Clamp(cfg.AiCaptionThreads, 1, Environment.ProcessorCount).ToString(CultureInfo.InvariantCulture),
+            };
+            var nice = File.Exists("/usr/bin/nice") ? "/usr/bin/nice" : null;
+            if (nice is not null)
+            {
+                args.InsertRange(0, new[] { "-n", "10" });
+            }
+
+            var started = DateTime.UtcNow;
+            (code, tail) = await RunAsync(nice ?? args[0], nice is null ? args.Skip(1) : args, TimeSpan.FromSeconds(seconds * 1.5) + TimeSpan.FromMinutes(30), line =>
+            {
+                var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length >= 2 && parts[0] == "LANGUAGE")
+                {
+                    language = parts[1];
+                }
+                else if (parts.Length >= 3 && parts[0] == "PROGRESS"
+                    && double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var done)
+                    && double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var total) && total > 0)
+                {
+                    SetStage("Writing captions", (int)Math.Clamp(done * 100 / total, 0, 99));
+                }
+            }, ct).ConfigureAwait(false);
+            if (code != 0 || !File.Exists(srt))
+            {
+                Record(item.Id, StatusFailed, "Whisper didn't finish: " + LastLine(tail), null, null, length, name);
+                return false;
+            }
+
+            if (Length(path) != length || File.GetLastWriteTimeUtc(path) != modified)
+            {
+                _logger.LogInformation("AI captions for {Path} thrown away: the recording changed while they were written; trying again", path);
+                return true;
+            }
+
+            var cues = SrtFile.Parse(await File.ReadAllTextAsync(srt, ct).ConfigureAwait(false));
+            var lang = string.IsNullOrWhiteSpace(language) ? (cfg.AiCaptionLanguage == "auto" ? "und" : cfg.AiCaptionLanguage) : language;
+            var dest = Path.Combine(Path.GetDirectoryName(path)!, Path.GetFileNameWithoutExtension(path) + "." + lang + ".srt");
+            if (File.Exists(dest) && !string.Equals(dest, ours, StringComparison.Ordinal))
+            {
+                Record(item.Id, StatusHasCaptions, $"{Path.GetFileName(dest)} appeared beside it meanwhile; left as it is.", null, null, length, name);
+                return false;
+            }
+
+            if (ours is not null && !string.Equals(ours, dest, StringComparison.Ordinal) && File.Exists(ours))
+            {
+                File.Delete(ours); // our earlier file, under another language
+            }
+
+            File.Copy(srt, dest + ".tmp", overwrite: true);
+            File.Move(dest + ".tmp", dest, overwrite: true);
+            var took = DateTime.UtcNow - started;
+            Record(item.Id, StatusWritten, $"{cues.Count} captions in {took.TotalMinutes:F0} min ({lang})", dest, lang, length, name);
+            _logger.LogInformation("AI captions written: {Dest} ({Count} captions, {Minutes:F1} min)", dest, cues.Count, took.TotalMinutes);
+            Refresh(item);
+            return false;
+        }
+        finally
+        {
+            foreach (var f in new[] { wav, edl, srt })
+            {
+                try
+                {
+                    File.Delete(f);
+                }
+                catch (IOException)
+                {
+                }
+            }
+        }
+    }
+
+    /// <summary>Why it already has captions (a subtitle track or file), or null.</summary>
+    private string? HasCaptions(Video item, string path, string? ours)
+    {
+        var other = SrtFile.SubtitlesBeside(path).FirstOrDefault(f => !string.Equals(f, ours, StringComparison.Ordinal));
+        if (other is not null)
+        {
+            return $"Has a subtitle file beside it ({Path.GetFileName(other)}).";
+        }
+
+        try
+        {
+            if (_services.GetService<IMediaSourceManager>() is { } sources
+                && sources.GetMediaStreams(new MediaBrowser.Controller.Persistence.MediaStreamQuery { ItemId = item.Id, Type = MediaStreamType.Subtitle }).FirstOrDefault(s => !s.IsExternal) is { } stream)
+            {
+                return $"Has a subtitle track ({stream.Codec}{(string.IsNullOrEmpty(stream.Language) ? string.Empty : ", " + stream.Language)}).";
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Couldn't read the streams of {Path}", path);
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Closed captions (CEA-608/708) in the video: three 20-second samples (at 20, 50 and 80%),
+    /// each copied out and read for captions by ffmpeg's subcc. ~2 s a sample.
+    /// </summary>
+    private async Task<string?> HasClosedCaptionsAsync(string ffmpeg, string path, long? runTimeTicks, CancellationToken ct)
+    {
+        var duration = (runTimeTicks ?? 0) / 1e7;
+        var positions = duration > 120 ? new[] { duration * 0.2, duration * 0.5, duration * 0.8 } : new[] { 0.0 };
+        Directory.CreateDirectory(_tempFolder);
+        var sample = Path.Combine(_tempFolder, "cc-" + Guid.NewGuid().ToString("N") + ".ts");
+        try
+        {
+            foreach (var at in positions)
+            {
+                var (code, _) = await RunAsync(ffmpeg, new[] { "-nostdin", "-v", "error", "-y", "-ss", at.ToString("F0", CultureInfo.InvariantCulture), "-t", "20", "-i", path, "-map", "0:v:0", "-c", "copy", "-f", "mpegts", sample }, TimeSpan.FromMinutes(2), null, ct).ConfigureAwait(false);
+                if (code != 0 || !File.Exists(sample))
+                {
+                    continue;
+                }
+
+                var cues = 0;
+                await RunAsync(ffmpeg, new[] { "-nostdin", "-v", "error", "-f", "lavfi", "-i", "movie=" + sample.Replace(":", "\\:", StringComparison.Ordinal) + "[out0+subcc]", "-map", "0:1", "-c:s", "srt", "-f", "srt", "-" }, TimeSpan.FromMinutes(2), line =>
+                {
+                    if (line.Contains("-->", StringComparison.Ordinal))
+                    {
+                        cues++;
+                    }
+                }, ct).ConfigureAwait(false);
+                if (cues > 0)
+                {
+                    return $"Has closed captions in the video ({cues} in 20 s at {TimeSpan.FromSeconds(at):h\\:mm\\:ss}).";
+                }
+            }
+        }
+        finally
+        {
+            try
+            {
+                File.Delete(sample);
+            }
+            catch (IOException)
+            {
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>What Whisper skips: the commercial breaks, and what comes before a marked program start.</summary>
+    private List<(double Start, double End)> Skips(Guid itemId)
+    {
+        var list = new List<(double Start, double End)>();
+        var store = _services.GetRequiredService<DetectionStore>();
+        if (store.TryGet(itemId, out var record) && record.Status == DetectionStatus.Detected)
+        {
+            list.AddRange(record.Breaks.Select(b => (b.StartTicks / 1e7, b.EndTicks / 1e7)));
+        }
+
+        if (_services.GetService<ProgramStart.ProgramStartStore>() is { } starts
+            && starts.TryGet(itemId, out var start) && start.Action == PluginConfiguration.ProgramStartMarker && start.StartSeconds > 0)
+        {
+            list.Add((0, start.StartSeconds));
+        }
+
+        return list.OrderBy(b => b.Start).ToList();
+    }
+
+    /// <summary>Has Jellyfin look at the files beside the recording again, so the new captions are listed.</summary>
+    private void Refresh(BaseItem item)
+    {
+        try
+        {
+            if (_services.GetService<IProviderManager>() is { } providers && _services.GetService<IFileSystem>() is { } fs)
+            {
+                providers.QueueRefresh(item.Id, new MetadataRefreshOptions(new DirectoryService(fs)), RefreshPriority.High);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Couldn't refresh {Path} for its captions", item.Path);
+        }
+    }
+
+    private void SetStage(string stage, int percent)
+    {
+        lock (_lock)
+        {
+            if (_running is { } r)
+            {
+                r.Stage = stage;
+                r.Percent = percent;
+            }
+        }
+    }
+
+    private void Record(Guid itemId, string status, string message, string? srt, string? language, long length, string? name)
+    {
+        lock (_lock)
+        {
+            _records[itemId] = new CaptionRecord(status, message, srt, language, length, DateTime.UtcNow, name);
+            SaveRecords();
+        }
+    }
+
+    private async Task<(int Code, string Tail)> RunAsync(string file, IEnumerable<string> args, TimeSpan timeout, Action<string>? onLine, CancellationToken ct)
+    {
+        var psi = new ProcessStartInfo(file) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        foreach (var a in args)
+        {
+            psi.ArgumentList.Add(a);
+        }
+
+        _installer.SetEnvironment(psi);
+        var tail = new OutputTail();
+        using var p = new Process { StartInfo = psi };
+        p.OutputDataReceived += (_, e) =>
+        {
+            tail.Add(e.Data);
+            if (e.Data is not null)
+            {
+                onLine?.Invoke(e.Data);
+            }
+        };
+        p.ErrorDataReceived += (_, e) => tail.Add(e.Data);
+        p.Start();
+        p.BeginOutputReadLine();
+        p.BeginErrorReadLine();
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(timeout);
+        try
+        {
+            await p.WaitForExitAsync(limit.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            try
+            {
+                p.Kill(entireProcessTree: true);
+            }
+            catch (InvalidOperationException)
+            {
+            }
+
+            ct.ThrowIfCancellationRequested();
+            return (-1, "timed out");
+        }
+
+        p.WaitForExit(); // the last output lines
+        return (p.ExitCode, tail.ToString());
+    }
+
+    private static string LastLine(string tail)
+    {
+        var lines = tail.Trim().Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        return lines.Length == 0 ? "no output" : lines[^1].Trim();
+    }
+
+    private static long Length(string path)
+    {
+        try
+        {
+            return new FileInfo(path).Length;
+        }
+        catch (IOException)
+        {
+            return -1;
+        }
+    }
+
+    private T? Load<T>(string path)
+        where T : class
+    {
+        try
+        {
+            return File.Exists(path) ? JsonSerializer.Deserialize<T>(File.ReadAllText(path)) : null;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "AI captions: couldn't read {Path}", path);
+            return null;
+        }
+    }
+
+    private void SaveQueue() => Save(_queuePath, _queue);
+
+    private void SaveRecords() => Save(_recordsPath, _records);
+
+    private void Save<T>(string path, T value)
+    {
+        try
+        {
+            var tmp = path + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(value, Json));
+            File.Move(tmp, path, overwrite: true);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "AI captions: couldn't save {Path}", path);
+        }
+    }
+}

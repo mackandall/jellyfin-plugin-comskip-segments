@@ -40,6 +40,7 @@
     <EmbeddedResource Include="Configuration\configPage.html" />
     <EmbeddedResource Include="Configuration\dashboardPage.html" />
     <EmbeddedResource Include="Comskip\comskip.ini" />
+    <EmbeddedResource Include="Captions\caption_srt.py" />
     <EmbeddedResource Include="Web\overlay.js" />
     <EmbeddedResource Include="Web\overlay.css" />
     <EmbeddedResource Include="Web\itemmenu.js" />

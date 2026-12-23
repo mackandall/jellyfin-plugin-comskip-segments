@@ -342,6 +342,7 @@ public sealed class CommercialCutService
         var foreignAside = PutEdlAside(path);
         var map = new CutMap(result.Kept);
         _store.Save(item.Id, new CommercialCutRecord(result.Kept, record.Breaks, record.Source, duration, !hadBackup, foreignAside, DateTime.UtcNow, path));
+        ShiftCaptions(path, map.Forward);
         await RefreshAsync(item).ConfigureAwait(false);
         _detections.Save(item.Id, new DetectionRecord(DetectionStatus.NoCommercials, Array.Empty<CommercialBreak>(), DateTime.UtcNow, DetectionRecord.SourceCut));
         MoveProgramStart(item, map.Forward);
@@ -462,6 +463,7 @@ public sealed class CommercialCutService
 
         // As after a cut: Jellyfin's re-read prunes the segment data, so the breaks go back after it.
         _store.Remove(item.Id);
+        ShiftCaptions(item.Path!, map.Back);
         await RefreshAsync(item).ConfigureAwait(false);
         _detections.Save(item.Id, new DetectionRecord(DetectionStatus.Detected, record.BreaksBefore, DateTime.UtcNow, record.SourceBefore));
         RestoreEdl(item.Path!, record.ForeignEdlAside, record.BreaksBefore);
@@ -548,6 +550,12 @@ public sealed class CommercialCutService
             _logger.LogWarning(ex, "Could not put the .edl beside {Path} back", path);
         }
     }
+
+    /// <summary>
+    /// The .srt captions beside the recording follow the cut (and its Undo). Captions inside a
+    /// cut-out break go; AI captions never have any there (Whisper skips the breaks).
+    /// </summary>
+    private void ShiftCaptions(string path, Func<double, double> move) => Captions.SrtFile.TryShiftBeside(path, move, _logger);
 
     private void MoveProgramStart(BaseItem item, Func<double, double> move)
     {

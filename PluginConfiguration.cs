@@ -497,4 +497,40 @@ public class PluginConfiguration : BasePluginConfiguration
     /// always does what the program-start setting says.
     /// </summary>
     public double ProgramStartTrimMinScore { get; set; } = 0.90;
+
+    /// <summary>
+    /// AI captions: after a recording finishes, a recording with no captions of its own (no CC1
+    /// in the video, no subtitle track, no subtitle file beside it) gets a
+    /// <c>&lt;name&gt;.&lt;language&gt;.srt</c> written by Whisper (faster-whisper, on the
+    /// processor). Not limited by Comskip's show/channel lists, so commercial-free channels get
+    /// captions too; on channels Comskip scans, it waits for Comskip and skips the commercials.
+    /// Off by default: it takes a while (a two-hour movie ~11 min on 8 threads of an i5-13600K).
+    /// </summary>
+    public bool EnableAiCaptions { get; set; }
+
+    /// <summary>Whisper model: large-v3-turbo (default), large-v3 (slower, slightly better), medium, small.</summary>
+    public string AiCaptionModel { get; set; } = "large-v3-turbo";
+
+    /// <summary>Spoken language code (en, fr, es, …), or "auto" to have Whisper tell. Names the file.</summary>
+    public string AiCaptionLanguage
+    {
+        get => _aiCaptionLanguage;
+        set => _aiCaptionLanguage = string.IsNullOrWhiteSpace(value) ? "en" : value.Trim().ToLowerInvariant();
+    }
+
+    /// <summary>Processor threads Whisper may use (it runs below normal priority).</summary>
+    public int AiCaptionThreads { get; set; } = 8;
+
+    /// <summary>Python with faster-whisper (the one Install Whisper made, or your own).</summary>
+    public string AiCaptionPythonPath
+    {
+        get => _aiCaptionPythonPath;
+        set => _aiCaptionPythonPath = value?.Trim() ?? string.Empty;
+    }
+
+    /// <summary>Channels (name or number, one a line, * and ? wildcards) that never get AI captions.</summary>
+    public string AiCaptionChannelBlockList { get; set; } = string.Empty;
+
+    private string _aiCaptionLanguage = "en";
+    private string _aiCaptionPythonPath = string.Empty;
 }

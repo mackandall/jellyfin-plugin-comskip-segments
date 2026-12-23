@@ -359,6 +359,7 @@ public sealed class ProgramStartService
 
         // The file now starts (almost) at the program: nothing left to mark.
         _store.Save(item.Id, new ProgramStartRecord(0, source, cardId, PluginConfiguration.ProgramStartTrim, $"trimmed {lead:F1}s, {how}", DateTime.UtcNow, outcome.BackupPath));
+        Captions.SrtFile.TryShiftBeside(item.Path!, t => Math.Max(0, t - lead), _logger);
         await RefreshAsync(item).ConfigureAwait(false);
         _logger.LogInformation("Program start: trimmed {Lead:F1}s from {Path} ({How})", lead, item.Path, how);
         return new ProgramStartResult(true, true, start, $"Trimmed the first {Clock(lead)} ({how}).");
@@ -408,6 +409,10 @@ public sealed class ProgramStartService
 
         await RefreshAsync(item).ConfigureAwait(false);
         await RedetectAfterTrimAsync(item).ConfigureAwait(false);
+
+        // The original's timeline is longer by the trimmed opening: AI captions are written again
+        // (after the new scan). Another program's captions are left as they are.
+        _serviceProvider.GetService<Captions.CaptionService>()?.Enqueue(item.Id, force: false, reason: "trim undone");
         return new ProgramStartResult(true, false, null, "The original recording is back, uncut. Commercials are looked for again.");
     }
 

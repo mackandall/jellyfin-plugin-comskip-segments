@@ -1,0 +1,155 @@
+"""Closed-caption-style SRT for a recording with faster-whisper (the plugin's AI captions).
+
+Lines are built from word timings, broadcast style: at most two lines of 42 characters,
+up to 6 s on screen, split at sentence ends and pauses.
+
+  caption_srt.py AUDIO.wav OUT.srt [--model M] [--language xx|auto] [--edl BREAKS.edl] [--threads N]
+  caption_srt.py --download MODEL
+
+AUDIO is 16 kHz mono 16-bit (the plugin makes it with ffmpeg). Commercial breaks in the .edl
+are silenced first, so the voice detector skips them and they cost no time.
+Prints "LANGUAGE xx", "PROGRESS done total" and "DONE captions words" lines for the plugin.
+Written by the Comskip Commercial Segments plugin; it overwrites this file on each install.
+"""
+import argparse
+import sys
+import time
+import wave
+
+LINE = 42          # characters a line
+MAX_CUE = 6.0      # seconds a caption stays up at most
+GAP = 0.7          # a pause this long starts a new caption
+MIN_CUE = 1.0      # shortest time a caption stays up (if the next allows)
+RATE = 16000
+
+
+def ts(t):
+    ms = int(round(t * 1000))
+    h, ms = divmod(ms, 3600000)
+    m, ms = divmod(ms, 60000)
+    s, ms = divmod(ms, 1000)
+    return f"{h:02}:{m:02}:{s:02},{ms:03}"
+
+
+def wrap(text):
+    """Two balanced lines when it doesn't fit one."""
+    if len(text) <= LINE:
+        return text
+    words = text.split()
+    best = None
+    for i in range(1, len(words)):
+        a, b = " ".join(words[:i]), " ".join(words[i:])
+        if len(a) <= LINE and len(b) <= LINE:
+            score = abs(len(a) - len(b))
+            if best is None or score < best[0]:
+                best = (score, a + "\n" + b)
+    return best[1] if best else text
+
+
+def captions(words):
+    """Group words (start, end, text) into captions."""
+    cue = []
+    for w in words:
+        if cue:
+            text = " ".join(x[2] for x in cue + [w])
+            too_long = len(text) > 2 * LINE - 4
+            too_slow = w[1] - cue[0][0] > MAX_CUE
+            pause = w[0] - cue[-1][1] > GAP
+            sentence = cue[-1][2][-1:] in ".?!" and len(" ".join(x[2] for x in cue)) > LINE / 2
+            if too_long or too_slow or pause or sentence:
+                yield cue
+                cue = []
+        cue.append(w)
+    if cue:
+        yield cue
+
+
+def read_edl(path):
+    breaks = []
+    if not path:
+        return breaks
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            parts = line.split()
+            if len(parts) >= 2:
+                try:
+                    breaks.append((float(parts[0]), float(parts[1])))
+                except ValueError:
+                    pass
+    return breaks
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("audio", nargs="?")
+    p.add_argument("out", nargs="?")
+    p.add_argument("--model", default="large-v3-turbo")
+    p.add_argument("--language", default="en")
+    p.add_argument("--edl")
+    p.add_argument("--threads", type=int, default=8)
+    p.add_argument("--download")
+    a = p.parse_args()
+
+    from faster_whisper import WhisperModel
+
+    if a.download:
+        WhisperModel(a.download, device="cpu", compute_type="int8", cpu_threads=1)
+        print(f"DOWNLOADED {a.download}", flush=True)
+        return
+    if not a.audio or not a.out:
+        p.error("AUDIO and OUT are needed")
+
+    import numpy as np
+
+    t0 = time.time()
+    model = WhisperModel(a.model, device="cpu", compute_type="int8", cpu_threads=max(1, a.threads))
+    with wave.open(a.audio) as w:
+        samples = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(np.float32) / 32768.0
+    breaks = read_edl(a.edl)
+    for b0, b1 in breaks:
+        samples[max(0, int(b0 * RATE)):max(0, int(b1 * RATE))] = 0.0
+    total = len(samples) / RATE
+
+    segments, info = model.transcribe(
+        samples,
+        language=None if a.language in ("", "auto") else a.language,
+        vad_filter=True,
+        vad_parameters={"min_silence_duration_ms": 500},
+        beam_size=5,
+        word_timestamps=True,
+        condition_on_previous_text=False,
+    )
+    print(f"LANGUAGE {info.language}", flush=True)
+
+    words = []
+    last = 0.0
+    for seg in segments:
+        for w in seg.words or []:
+            t = w.word.strip()
+            if t and not any(b0 <= w.start < b1 for b0, b1 in breaks):
+                words.append((w.start, w.end, t))
+        if seg.end - last >= 30:
+            last = seg.end
+            print(f"PROGRESS {seg.end:.0f} {total:.0f}", flush=True)
+
+    cues = []
+    for c in captions(words):
+        cues.append([c[0][0], c[-1][1], wrap(" ".join(x[2] for x in c))])
+    # Hold short captions a little longer, never over the next one.
+    for i, c in enumerate(cues):
+        nxt = cues[i + 1][0] if i + 1 < len(cues) else c[1] + MIN_CUE
+        if c[1] - c[0] < MIN_CUE:
+            c[1] = max(c[1], min(c[0] + MIN_CUE, nxt - 0.05))
+
+    with open(a.out, "w", encoding="utf-8") as f:
+        for i, (s, e, text) in enumerate(cues, 1):
+            f.write(f"{i}\n{ts(s)} --> {ts(e)}\n{text}\n\n")
+    took = time.time() - t0
+    print(f"DONE {len(cues)} {len(words)} {took:.0f}", flush=True)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(130)

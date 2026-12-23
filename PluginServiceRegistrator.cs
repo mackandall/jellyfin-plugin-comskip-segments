@@ -54,6 +54,10 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<DetectionManager>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<DetectionManager>());
 
+        serviceCollection.AddSingleton<Captions.WhisperInstaller>();
+        serviceCollection.AddSingleton<Captions.CaptionService>();
+        serviceCollection.AddHostedService(sp => sp.GetRequiredService<Captions.CaptionService>());
+
         serviceCollection.AddHostedService<RecordingWatcher>();
         serviceCollection.AddHostedService<OverlayPatchChecker>();
 

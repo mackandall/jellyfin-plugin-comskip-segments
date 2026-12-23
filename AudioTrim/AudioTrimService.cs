@@ -123,6 +123,8 @@ public sealed class AudioTrimService
             item.Id,
             new AudioTrimRecord(AudioTrimStatus.Applied, plan.LeadTrimSeconds, plan.TrailTrimSeconds, outcome.BackupPath, outcome.Message, DateTime.UtcNow));
 
+        var lead = plan.LeadTrimSeconds;
+        Captions.SrtFile.TryShiftBeside(item.Path, t => Math.Max(0, t - lead), _logger);
         await RefreshMetadataBestEffort(item, cancellationToken).ConfigureAwait(false);
 
         _logger.LogInformation(

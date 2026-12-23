@@ -193,6 +193,18 @@ public static class DetectionGate
         .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
         .ToList();
 
+    /// <summary>The first line of <paramref name="list"/> matching the channel's name or number, or null.</summary>
+    internal static string? MatchingLine(string? list, ChannelResolver.ChannelInfo? channel)
+    {
+        if (channel is null)
+        {
+            return null;
+        }
+
+        var candidates = new[] { channel.Value.Name, channel.Value.Number }.Where(c => !string.IsNullOrWhiteSpace(c)).Select(c => c!).ToList();
+        return Patterns(list).FirstOrDefault(p => candidates.Any(c => Matches(p, c)));
+    }
+
     private static bool Matches(string pattern, string candidate)
     {
         if (pattern.Contains('*', StringComparison.Ordinal) || pattern.Contains('?', StringComparison.Ordinal))

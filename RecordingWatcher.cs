@@ -38,6 +38,7 @@ public sealed class RecordingWatcher : IHostedService, IDisposable
     private readonly ILogger<RecordingWatcher> _logger;
     private readonly ILibraryManager _libraryManager;
     private readonly DetectionManager _manager;
+    private readonly Captions.CaptionService _captions;
 
     // Items seen via library events that we're waiting to "settle" (stop growing) before
     // enqueuing. Keyed by item id.
@@ -48,11 +49,13 @@ public sealed class RecordingWatcher : IHostedService, IDisposable
     public RecordingWatcher(
         ILogger<RecordingWatcher> logger,
         ILibraryManager libraryManager,
-        DetectionManager manager)
+        DetectionManager manager,
+        Captions.CaptionService captions)
     {
         _logger = logger;
         _libraryManager = libraryManager;
         _manager = manager;
+        _captions = captions;
     }
 
     public Task StartAsync(CancellationToken cancellationToken)
@@ -74,7 +77,7 @@ public sealed class RecordingWatcher : IHostedService, IDisposable
     private void OnItemChanged(object? sender, ItemChangeEventArgs e)
     {
         var cfg = Plugin.Instance?.Configuration;
-        if (cfg is null || !cfg.ProcessRecordingsAutomatically)
+        if (cfg is null || !(cfg.ProcessRecordingsAutomatically || cfg.EnableAiCaptions))
         {
             return;
         }
@@ -158,8 +161,19 @@ public sealed class RecordingWatcher : IHostedService, IDisposable
             // in flight, so re-firing on a later metadata-only ItemUpdated is harmless. When
             // the .ts was overwritten (re-record), Jellyfin's CleanupExtractedData has
             // already dropped the stale record by now, so this correctly re-detects.
-            _logger.LogInformation("Recording settled, queueing commercial detection: {Path}", pending.Path);
-            _manager.Enqueue(itemId, reason: ScanReason.NewRecording);
+            var cfg = Plugin.Instance?.Configuration;
+            if (cfg?.ProcessRecordingsAutomatically == true)
+            {
+                _logger.LogInformation("Recording settled, queueing commercial detection: {Path}", pending.Path);
+                _manager.Enqueue(itemId, reason: ScanReason.NewRecording);
+            }
+
+            // After Comskip's enqueue, so the caption queue sees it pending and waits for its breaks.
+            // Not limited by Comskip's show/channel lists: commercial-free channels get captions too.
+            if (_captions.Enqueue(itemId, force: false, reason: ScanReason.NewRecording))
+            {
+                _logger.LogInformation("Recording settled, queueing AI captions: {Path}", pending.Path);
+            }
         }
         catch (Exception ex)
         {
