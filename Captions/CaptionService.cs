@@ -286,8 +286,8 @@ public sealed class CaptionService : IHostedService, IDisposable
 
     /// <summary>
     /// The caption badge of an item: "writing" (with its percent), "waiting", "done" (its
-    /// .srt still beside it) or "failed"; null when there's nothing to show, as for broadcast
-    /// captions, which get no badge.
+    /// .srt still beside it), "failed", or "own" (found to have its own captions, broadcast or
+    /// a subtitle file); null when there's nothing to show (not checked yet).
     /// </summary>
     public (string State, int Percent, string Message)? BadgeOf(Guid itemId)
     {
@@ -300,6 +300,9 @@ public sealed class CaptionService : IHostedService, IDisposable
                 return ("waiting", 0, status.Message);
             case StatusFailed:
                 return ("failed", 0, status.Message);
+            case StatusHasCaptions:
+                // Its own captions (broadcast CC, copied out or in the video, or a subtitle file): no AI needed.
+                return ("own", 0, status.Message);
             case StatusWritten:
                 lock (_lock)
                 {

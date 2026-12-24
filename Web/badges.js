@@ -55,6 +55,7 @@
     '.ccb svg{width:14px;height:14px;flex-shrink:0}',
     '.ccb-waiting{background:rgba(16,16,16,.75);border:1.5px solid #8b7fc7;color:#c4b8f5}',
     '.ccb-failed{background:#c62828}',
+    '.ccb-own{background:#eceff1;color:#15181d}',
     '.ccb-list{margin-left:8px;vertical-align:middle}',
     '.ccb-detail{height:26px;padding:0 10px;font-size:13px;box-shadow:none}',
     '@keyframes ccb-draw{0%{stroke-dashoffset:10}60%,100%{stroke-dashoffset:0}}',
@@ -332,6 +333,7 @@
         case 'writing': return summary ? 'Writing captions · ' + c.Done + ' of ' + c.Total : 'Writing captions\u2026 ' + (c.Percent || 0) + '%';
         case 'waiting': return summary ? 'Captions waiting · ' + c.Done + ' of ' + c.Total : 'Waiting to write captions';
         case 'failed': return 'Captions failed';
+        case 'own': return ownWords(c);
         default: return 'AI captions';
       }
     }
@@ -339,8 +341,14 @@
       case 'writing': return summary ? c.Done + '/' + c.Total : (c.Percent || 0) + '%';
       case 'waiting': return summary ? c.Done + '/' + c.Total : '';
       case 'failed': return '!';
+      case 'own': return 'CC';
       default: return 'AI';
     }
+  }
+
+  // An item with its own captions: broadcast ones (in the video, or copied out of it), or a subtitle file.
+  function ownWords(c) {
+    return /closed captions|Broadcast/.test(c.Message || '') ? 'Broadcast captions' : 'Has captions';
   }
 
   function captionTitle(c) {
@@ -348,6 +356,7 @@
       case 'writing': return c.Total != null ? 'Captions being written: ' + c.Done + ' of ' + c.Total + ' episodes have AI captions' : 'Writing captions\u2026 ' + (c.Percent || 0) + '%';
       case 'waiting': return 'Waiting to write captions';
       case 'failed': return 'AI captions failed' + (c.Message ? ': ' + c.Message : '');
+      case 'own': return ownWords(c) + ': no AI captions needed' + (c.Message ? ' (' + c.Message + ')' : '');
       default: return 'AI captions' + (c.Message ? ' (' + c.Message + ')' : '');
     }
   }
