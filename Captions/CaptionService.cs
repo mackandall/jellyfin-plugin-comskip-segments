@@ -38,6 +38,10 @@ public sealed class CaptionService : IHostedService, IDisposable
     public const string StatusSkipped = "skipped";
     public const string StatusFailed = "failed";
 
+    // Checked by the library pass and found to have no captions of its own: AI captions would
+    // help. Not a turn: Write captions (or a new recording's turn) still writes them.
+    private const string StatusChecked = "checked";
+
     private static readonly TimeSpan WaitBetweenChecks = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan FirstWait = TimeSpan.FromSeconds(60);
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
@@ -125,6 +129,7 @@ public sealed class CaptionService : IHostedService, IDisposable
         }
 
         _worker = Task.Run(() => WorkerAsync(_stop.Token));
+        _ = Task.Run(() => CheckLibraryAsync(_stop.Token));
         return Task.CompletedTask;
     }
 
@@ -274,7 +279,7 @@ public sealed class CaptionService : IHostedService, IDisposable
                 return new ItemStatus("queued", 0, "Waiting its turn", installed);
             }
 
-            if (_records.TryGetValue(itemId, out var rec))
+            if (_records.TryGetValue(itemId, out var rec) && rec.Status != StatusChecked)
             {
                 var current = StillHolds(rec, _library.GetItemById(itemId)?.Path);
                 return new ItemStatus(current || rec.Status == StatusFailed ? rec.Status : "none", 0, rec.Message, installed);
@@ -322,13 +327,165 @@ public sealed class CaptionService : IHostedService, IDisposable
         lock (_lock)
         {
             var path = _library.GetItemById(itemId)?.Path;
-            return _records.TryGetValue(itemId, out var done) && done.Status != StatusFailed
+            return _records.TryGetValue(itemId, out var done) && done.Status != StatusFailed && done.Status != StatusChecked
                 && StillHolds(done, path)
                 && !(done.Status == StatusHasCaptions && done.Message.StartsWith(ClosedCaptionsReason, StringComparison.Ordinal) && WantsCopy(path));
         }
     }
 
     private const string ClosedCaptionsReason = "Has closed captions in the video";
+
+    /// <summary>
+    /// The library pass (AiCaptionsCheckLibrary): every video without a record, newest first, is
+    /// checked for captions of its own, one at a time and only while no captions are being
+    /// written or wait. Found ones get their record (and the "CC" badge); MKV or MP4 broadcast
+    /// captions are copied out. Goes round again every 6 hours for videos added since.
+    /// </summary>
+    private async Task CheckLibraryAsync(CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromMinutes(3), ct).ConfigureAwait(false);
+            while (!ct.IsCancellationRequested)
+            {
+                if (Config.EnableAiCaptions && Config.AiCaptionsCheckLibrary)
+                {
+                    await CheckLibraryRoundAsync(ct).ConfigureAwait(false);
+                }
+
+                await Task.Delay(TimeSpan.FromHours(6), ct).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "AI captions: the library check stopped");
+        }
+    }
+
+    private async Task CheckLibraryRoundAsync(CancellationToken ct)
+    {
+        var all = _library.GetItemList(new InternalItemsQuery
+            {
+                IncludeItemTypes = new[] { Jellyfin.Data.Enums.BaseItemKind.Episode, Jellyfin.Data.Enums.BaseItemKind.Movie, Jellyfin.Data.Enums.BaseItemKind.Video },
+                MediaTypes = new[] { Jellyfin.Data.Enums.MediaType.Video },
+                Recursive = true,
+                IsVirtualItem = false
+            })
+            .Where(i => i.Path is not null)
+            .OrderByDescending(i => i.DateCreated)
+            .Select(i => i.Id)
+            .ToList();
+        List<Guid> ids;
+        lock (_lock)
+        {
+            ids = all.Where(id => !_records.ContainsKey(id)).ToList();
+        }
+
+        if (ids.Count == 0)
+        {
+            return;
+        }
+
+        _logger.LogInformation("AI captions: checking {Count} videos for captions of their own", ids.Count);
+        int done = 0, own = 0;
+        var encoder = _services.GetRequiredService<IMediaEncoder>();
+        var detections = _services.GetRequiredService<DetectionManager>();
+        foreach (var id in ids)
+        {
+            // Captions being written (or waiting) come first; so does a switch turned off.
+            while (Busy())
+            {
+                await Task.Delay(TimeSpan.FromMinutes(1), ct).ConfigureAwait(false);
+            }
+
+            if (!Config.EnableAiCaptions || !Config.AiCaptionsCheckLibrary)
+            {
+                return;
+            }
+
+            lock (_lock)
+            {
+                if (_records.ContainsKey(id))
+                {
+                    continue; // had its turn meanwhile
+                }
+            }
+
+            if (_library.GetItemById(id) is not Video item || item.Path is not { } path || !File.Exists(path)
+                || LiveBuffers.IsUnkept(path) || detections.IsRecording(path))
+            {
+                continue;
+            }
+
+            try
+            {
+                if (await CheckOneAsync(encoder, item, path, ct).ConfigureAwait(false))
+                {
+                    own++;
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogDebug(ex, "AI captions: couldn't check {Path}", path);
+            }
+
+            if (++done % 200 == 0)
+            {
+                _logger.LogInformation("AI captions: checked {Done} of {Count} videos ({Own} with captions of their own)", done, ids.Count, own);
+            }
+        }
+
+        _logger.LogInformation("AI captions: library check done: {Done} videos, {Own} with captions of their own", done, own);
+    }
+
+    // A background ffmpeg run: at low priority where nice is there.
+    private static (string File, IEnumerable<string> Args) Niced(string file, IEnumerable<string> args) =>
+        File.Exists("/usr/bin/nice") ? ("/usr/bin/nice", new[] { "-n", "15", file }.Concat(args)) : (file, args);
+
+    private Task<(int Code, string Tail)> RunNicedAsync(string file, IEnumerable<string> args, TimeSpan timeout, Action<string>? onLine, CancellationToken ct)
+    {
+        var (f, a) = Niced(file, args);
+        return RunAsync(f, a, timeout, onLine, ct);
+    }
+
+    private bool Busy()
+    {
+        lock (_lock)
+        {
+            var now = DateTime.UtcNow;
+            return _running is not null || _queue.Any(e => e.NotBeforeUtc <= now);
+        }
+    }
+
+    /// <summary>One video of the library pass. True: it has captions of its own.</summary>
+    private async Task<bool> CheckOneAsync(IMediaEncoder encoder, Video item, string path, CancellationToken ct)
+    {
+        var name = item is MediaBrowser.Controller.Entities.TV.Episode ep && !string.IsNullOrEmpty(ep.SeriesName) ? $"{ep.SeriesName}: {item.Name}" : item.Name;
+        var why = HasCaptions(item, path, null);
+        if (why is null)
+        {
+            if (Config.AiCaptionsBesideLiveCaptions && await HasLiveAiCaptionsAsync(encoder.ProbePath, path, ct).ConfigureAwait(false))
+            {
+                return false; // BroadcastHub's live AI captions: its own turn writes captions beside them
+            }
+
+            why = await HasClosedCaptionsAsync(encoder.EncoderPath, path, item.RunTimeTicks, ct).ConfigureAwait(false);
+            if (why is not null && WantsCopy(path))
+            {
+                Directory.CreateDirectory(_tempFolder);
+                if (await CopyBroadcastAsync(encoder.EncoderPath, item, path, null, name, ct).ConfigureAwait(false))
+                {
+                    return true;
+                }
+            }
+        }
+
+        Record(item.Id, why is null ? StatusChecked : StatusHasCaptions, why ?? "Checked: no captions of its own.", null, null, Length(path), name);
+        return why is not null;
+    }
 
     // Broadcast captions to copy out: in a file players don't read them from, with the setting on.
     private bool WantsCopy(string? path) => Config.AiCaptionsCopyBroadcast && path is not null && !PlayersReadEmbedded(path);
@@ -354,7 +511,7 @@ public sealed class CaptionService : IHostedService, IDisposable
             File.Delete(link);
             File.CreateSymbolicLink(link, path);
             var seconds = Math.Max(1, (item.RunTimeTicks ?? 0) / 1e7);
-            var (code, tail) = await RunAsync(ffmpeg, new[] { "-nostdin", "-v", "error", "-nostats", "-progress", "pipe:1", "-y", "-f", "lavfi", "-i", "movie=" + link.Replace(":", "\\:", StringComparison.Ordinal) + "[out0+subcc]", "-map", "0:1", "-c:s", "srt", srt }, TimeSpan.FromMinutes(30), line =>
+            var (code, tail) = await RunNicedAsync(ffmpeg, new[] { "-nostdin", "-v", "error", "-nostats", "-progress", "pipe:1", "-y", "-f", "lavfi", "-i", "movie=" + link.Replace(":", "\\:", StringComparison.Ordinal) + "[out0+subcc]", "-map", "0:1", "-c:s", "srt", srt }, TimeSpan.FromMinutes(30), line =>
             {
                 if (line.StartsWith("out_time_us=", StringComparison.Ordinal) && long.TryParse(line.AsSpan(12), out var us))
                 {
@@ -423,7 +580,7 @@ public sealed class CaptionService : IHostedService, IDisposable
         lock (_lock)
         {
             var r = _running is { } x ? new RunningInfo(x.ItemId, x.Name, x.Stage, x.Percent, x.StartedUtc) : null;
-            var recent = _records.OrderByDescending(kv => kv.Value.UpdatedUtc).Take(15).ToList();
+            var recent = _records.Where(kv => kv.Value.Status != StatusChecked).OrderByDescending(kv => kv.Value.UpdatedUtc).Take(15).ToList();
             return new StatusInfo(Config.EnableAiCaptions, WhisperInstaller.IsInstalled(Config), r, _queue.ToList(), recent);
         }
     }
@@ -834,14 +991,14 @@ public sealed class CaptionService : IHostedService, IDisposable
         {
             foreach (var at in positions)
             {
-                var (code, _) = await RunAsync(ffmpeg, new[] { "-nostdin", "-v", "error", "-y", "-ss", at.ToString("F0", CultureInfo.InvariantCulture), "-t", "20", "-i", path, "-map", "0:v:0", "-c", "copy", "-f", "mpegts", sample }, TimeSpan.FromMinutes(2), null, ct).ConfigureAwait(false);
+                var (code, _) = await RunNicedAsync(ffmpeg, new[] { "-nostdin", "-v", "error", "-y", "-ss", at.ToString("F0", CultureInfo.InvariantCulture), "-t", "20", "-i", path, "-map", "0:v:0", "-c", "copy", "-f", "mpegts", sample }, TimeSpan.FromMinutes(2), null, ct).ConfigureAwait(false);
                 if (code != 0 || !File.Exists(sample))
                 {
                     continue;
                 }
 
                 var cues = 0;
-                await RunAsync(ffmpeg, new[] { "-nostdin", "-v", "error", "-f", "lavfi", "-i", "movie=" + sample.Replace(":", "\\:", StringComparison.Ordinal) + "[out0+subcc]", "-map", "0:1", "-c:s", "srt", "-f", "srt", "-" }, TimeSpan.FromMinutes(2), line =>
+                await RunNicedAsync(ffmpeg, new[] { "-nostdin", "-v", "error", "-f", "lavfi", "-i", "movie=" + sample.Replace(":", "\\:", StringComparison.Ordinal) + "[out0+subcc]", "-map", "0:1", "-c:s", "srt", "-f", "srt", "-" }, TimeSpan.FromMinutes(2), line =>
                 {
                     if (line.Contains("-->", StringComparison.Ordinal))
                     {

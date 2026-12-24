@@ -562,6 +562,14 @@ public class PluginConfiguration : BasePluginConfiguration
     /// </summary>
     public bool AiCaptionsCopyBroadcast { get; set; } = true;
 
+    /// <summary>
+    /// In the background, newest first and while no captions are being written, every video in
+    /// the libraries is checked for captions of its own (CC in the video, a subtitle track or
+    /// file), so the apps can show their "CC" badge; nothing is written but broadcast captions
+    /// copied out of an MKV or MP4 (see AiCaptionsCopyBroadcast). About 10 seconds a video.
+    /// </summary>
+    public bool AiCaptionsCheckLibrary { get; set; } = true;
+
     /// <summary>Hold written captions while BroadcastHub writes live captions on this machine.</summary>
     public bool AiCaptionsWaitForLiveCaptions { get; set; } = true;
 
