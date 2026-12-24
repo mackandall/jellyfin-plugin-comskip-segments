@@ -67,11 +67,12 @@ public sealed class BadgeController : ControllerBase
     public sealed record BadgeSettings(string CardStyle, string GuideStyle, string ScanningMotion, bool ShowSummary, bool ShowCaptions = true);
 
     /// <summary>
-    /// AI captions (the plugin's Whisper captions; broadcast captions get none): "writing" with
-    /// Percent, "waiting", "done" or "failed". For a show or season: "writing" or "waiting"
-    /// while any episode is, with Done (episodes with AI captions) and Total.
+    /// Captions: "writing" with Percent, "waiting", "done" (AI captions), "failed", or "own"
+    /// (captions of its own: broadcast or a subtitle file). For a show or season: "writing" or
+    /// "waiting" while any episode is, then "done" (any with AI captions) or "own", with Done
+    /// (episodes with AI captions), Own (with their own) and Total.
     /// </summary>
-    public sealed record CaptionBadge(string State, int? Percent = null, string? Message = null, int? Done = null, int? Total = null);
+    public sealed record CaptionBadge(string State, int? Percent = null, string? Message = null, int? Done = null, int? Total = null, int? Own = null);
 
     /// <param name="State">scanning | found | none | failed | summary (a show or season).</param>
     /// <param name="Minutes">Total minutes of commercials (found: at least 1; scanning: found so far, if known).</param>
@@ -306,7 +307,11 @@ public sealed class BadgeController : ControllerBase
     private static CaptionBadge? CaptionItem(CaptionService captions, BaseItem item) =>
         item is Video && captions.BadgeOf(item.Id) is { } b ? new CaptionBadge(b.State, b.State == "writing" ? b.Percent : null, b.Message) : null;
 
-    /// <summary>A show or season: only while any episode's captions are being written or wait.</summary>
+    /// <summary>
+    /// A show or season: while any episode's captions are being written or wait, how far; once
+    /// settled, how many have AI captions ("done") or, with none, their own ("own"). Own counts
+    /// the episodes with captions of their own throughout.
+    /// </summary>
     private CaptionBadge? CaptionSummary(CaptionService captions, BaseItem folder)
     {
         var episodes = _libraryManager.GetItemList(new InternalItemsQuery
@@ -316,7 +321,7 @@ public sealed class BadgeController : ControllerBase
             IsVirtualItem = false,
             Recursive = true
         });
-        int done = 0;
+        int done = 0, own = 0;
         bool writing = false, waiting = false;
         foreach (var episode in episodes)
         {
@@ -325,10 +330,24 @@ public sealed class BadgeController : ControllerBase
                 case "writing": writing = true; break;
                 case "waiting": waiting = true; break;
                 case "done": done++; break;
+                case "own": own++; break;
             }
         }
 
-        return writing || waiting ? new CaptionBadge(writing ? "writing" : "waiting", Done: done, Total: episodes.Count) : null;
+        var ownCount = own > 0 ? own : (int?)null;
+        if (writing || waiting)
+        {
+            return new CaptionBadge(writing ? "writing" : "waiting", Done: done, Total: episodes.Count, Own: ownCount);
+        }
+
+        // Settled: violet "AI 3/10" when any have AI captions (with a small "CC" beside it when
+        // others have their own), else a light "CC" (all of them) or "CC 4/10".
+        if (done > 0)
+        {
+            return new CaptionBadge("done", Done: done, Total: episodes.Count, Own: ownCount);
+        }
+
+        return own > 0 ? new CaptionBadge("own", Done: 0, Total: episodes.Count, Own: own) : null;
     }
 
     private static int Minutes(IReadOnlyList<CommercialBreak> breaks, bool roundUp)

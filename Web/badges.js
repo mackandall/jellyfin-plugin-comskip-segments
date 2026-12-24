@@ -56,6 +56,7 @@
     '.ccb-waiting{background:rgba(16,16,16,.75);border:1.5px solid #8b7fc7;color:#c4b8f5}',
     '.ccb-failed{background:#c62828}',
     '.ccb-own{background:#eceff1;color:#15181d}',
+    '.ccb-mini{display:inline-block;margin-left:2px;padding:1px 5px;border-radius:999px;font-size:10px;background:#eceff1;color:#15181d}',
     '.ccb-list{margin-left:8px;vertical-align:middle}',
     '.ccb-detail{height:26px;padding:0 10px;font-size:13px;box-shadow:none}',
     '@keyframes ccb-draw{0%{stroke-dashoffset:10}60%,100%{stroke-dashoffset:0}}',
@@ -333,7 +334,8 @@
         case 'writing': return summary ? 'Writing captions · ' + c.Done + ' of ' + c.Total : 'Writing captions\u2026 ' + (c.Percent || 0) + '%';
         case 'waiting': return summary ? 'Captions waiting · ' + c.Done + ' of ' + c.Total : 'Waiting to write captions';
         case 'failed': return 'Captions failed';
-        case 'own': return ownWords(c);
+        case 'done': return summary ? 'AI captions · ' + c.Done + ' of ' + c.Total : 'AI captions';
+        case 'own': return summary ? (c.Own === c.Total ? 'Captions of their own' : 'Own captions · ' + c.Own + ' of ' + c.Total) : ownWords(c);
         default: return 'AI captions';
       }
     }
@@ -341,7 +343,8 @@
       case 'writing': return summary ? c.Done + '/' + c.Total : (c.Percent || 0) + '%';
       case 'waiting': return summary ? c.Done + '/' + c.Total : '';
       case 'failed': return '!';
-      case 'own': return 'CC';
+      case 'done': return summary ? 'AI ' + c.Done + '/' + c.Total : 'AI';
+      case 'own': return summary && c.Own !== c.Total ? 'CC ' + c.Own + '/' + c.Total : 'CC';
       default: return 'AI';
     }
   }
@@ -356,7 +359,10 @@
       case 'writing': return c.Total != null ? 'Captions being written: ' + c.Done + ' of ' + c.Total + ' episodes have AI captions' : 'Writing captions\u2026 ' + (c.Percent || 0) + '%';
       case 'waiting': return 'Waiting to write captions';
       case 'failed': return 'AI captions failed' + (c.Message ? ': ' + c.Message : '');
-      case 'own': return ownWords(c) + ': no AI captions needed' + (c.Message ? ' (' + c.Message + ')' : '');
+      case 'done': if (c.Total != null) { return c.Done + ' of ' + c.Total + ' episodes have AI captions' + (c.Own ? ', ' + c.Own + ' have captions of their own' : ''); }
+        return 'AI captions' + (c.Message ? ' (' + c.Message + ')' : '');
+      case 'own': if (c.Total != null) { return c.Own + ' of ' + c.Total + ' episodes have captions of their own: no AI captions needed'; }
+        return ownWords(c) + ': no AI captions needed' + (c.Message ? ' (' + c.Message + ')' : '');
       default: return 'AI captions' + (c.Message ? ' (' + c.Message + ')' : '');
     }
   }
@@ -386,6 +392,13 @@
       var span = document.createElement('span');
       span.textContent = text;
       el.appendChild(span);
+    }
+    // A show: some episodes with AI captions, others with their own.
+    if (c.Total != null && c.Own && c.State !== 'own') {
+      var mini = document.createElement('span');
+      mini.className = 'ccb-mini';
+      mini.textContent = 'CC';
+      el.appendChild(mini);
     }
     el.setAttribute('data-ccb-sig', sig);
     if (where === 'detail') {
