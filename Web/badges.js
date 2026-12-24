@@ -7,7 +7,7 @@
  * once marked, grey "0m" when none were found, red "!" when a scan failed; shows and
  * seasons get a done/total summary. In the Live TV guide, a recording in progress that is
  * being scanned live gets a compact colored "CS" tag (GET /ComskipSegments/Badges/Guide).
- * Style (scissors + minutes, or CS letters) and scanning motion come from the plugin's
+ * Style (timeline mark + minutes, or CS letters) and scanning motion come from the plugin's
  * settings, so the web client and Wholphin look the same.
  *
  * VERSION-SENSITIVE FILE — built against this server's jellyfin-web 12.0.0. Confirmed
@@ -42,6 +42,9 @@
   var guide = {}; // programId -> badge
   var guideAt = 0;
 
+  // A recording's timeline with two breaks: ads found, or being looked for. Scissors only once
+  // they were cut out of the file.
+  var BREAKS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="1.5"></rect><path d="M6.6 9h3.4v6H6.6zM14 9h3.4v6H14z" fill="currentColor" stroke="none"></path></svg>';
   var SCISSORS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><line x1="20" y1="4" x2="8.12" y2="15.88"></line><line x1="14.47" y1="14.48" x2="20" y2="20"></line><line x1="8.12" y1="8.12" x2="12" y2="12"></line></svg>';
 
   // AI captions (plugin's Whisper captions; broadcast captions get no badge): a box with two
@@ -183,7 +186,7 @@
       el.textContent = 'CS';
     } else {
       var text = where === 'detail' ? detailText(b) : shortText(b);
-      el.innerHTML = b.State === 'failed' && b.Total == null ? '' : SCISSORS;
+      el.innerHTML = b.State === 'failed' && b.Total == null ? '' : b.State === 'cut' ? SCISSORS : BREAKS;
       if (text) {
         var span = document.createElement('span');
         span.textContent = text;

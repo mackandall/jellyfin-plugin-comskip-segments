@@ -432,7 +432,7 @@ public class PluginConfiguration : BasePluginConfiguration
     public double AudioTrimPaddingSeconds { get; set; } = 1.5;
 
     /// <summary>
-    /// Badge on cards and list rows (web script, Wholphin): "icon" = scissors with the total
+    /// Badge on cards and list rows (web script, Wholphin): "icon" = a timeline mark with the total
     /// minutes of commercials, "letters" = a colored CS tag.
     /// </summary>
     public string BadgeCardStyle { get; set; } = "icon";
@@ -447,7 +447,7 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Show a done/total summary badge on show and season cards.</summary>
     public bool BadgeShowSummary { get; set; } = true;
 
-    /// <summary>Show the AI captions badge (subtitles box) beside the scissors.</summary>
+    /// <summary>Show the AI captions badge (subtitles box) beside the commercials badge.</summary>
     public bool BadgeShowCaptions { get; set; } = true;
 
     /// <summary>

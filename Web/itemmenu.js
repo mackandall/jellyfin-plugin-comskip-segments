@@ -1,7 +1,7 @@
 /*
  * Comskip Commercial Segments — item-details action-sheet menu entries:
  *   1. "Scan for commercials" (comskip-scan), which follows the item's state each time
- *      the menu opens: "Remove commercials" (comskip-remove) once breaks were found,
+ *      the menu opens: "Clear commercials" (comskip-remove) once breaks were found,
  *      "Scanning for commercials…" (disabled) while a scan runs
  *   2. "Fix opening/closing audio format" (audiotrim-apply)
  *   3. "Find program start" (comskip-program-start): a remembered channel card
@@ -157,7 +157,14 @@
     });
   }
 
-  // "Remove commercials": for a scan that shouldn't have happened. Removes only the
+  // Our own marks, as in JDVR, where Material has none: a timeline with its breaks (scan), and the
+  // same struck out (clear: the marks go, the video stays whole). Scissors are for real cuts.
+  var DRAWN = {
+    'comskip-breaks': '<svg viewBox="0 0 24 24" width="1em" height="1em" style="display:block" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="1.5"></rect><path d="M6.6 9h3.4v6H6.6zM14 9h3.4v6H14z" fill="currentColor" stroke="none"></path></svg>',
+    'comskip-breaks-off': '<svg viewBox="0 0 24 24" width="1em" height="1em" style="display:block" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="1.5"></rect><path d="M6.6 9h3.4v6H6.6zM14 9h3.4v6H14z" fill="currentColor" stroke="none"></path><path d="M4.5 2.5l15 19"></path></svg>'
+  };
+
+  // "Clear commercials": for a scan that shouldn't have happened. Removes only the
   // commercial marks and keeps them removed (automatic detection leaves the item alone);
   // "Scan for commercials" brings them back, so the click is the confirmation, as for
   // the scan itself.
@@ -172,9 +179,9 @@
       if (window.__comskipBadgesInvalidate) {
         window.__comskipBadgesInvalidate(itemId);
       }
-      notify(((r && r.Message) || 'Commercials removed.') + ' "Scan for commercials" finds them again if you change your mind.');
+      notify(((r && r.Message) || 'Commercials cleared.') + ' "Scan for commercials" finds them again if you change your mind.');
     }).catch(function (err) {
-      failureMessage(err, 'Removing the commercials failed.').then(notify);
+      failureMessage(err, 'Clearing the commercials failed.').then(notify);
     }).then(function () {
       button.disabled = false;
     });
@@ -196,7 +203,7 @@
       return { dataId: 'comskip-scanning', icon: 'hourglass_top', label: 'Scanning for commercials…', disabled: true };
     }
     if (status && status.Status === 'Detected' && status.BreakCount > 0) {
-      return { dataId: 'comskip-remove', icon: 'layers_clear', label: 'Remove commercials', run: runComskipRemove };
+      return { dataId: 'comskip-remove', icon: 'comskip-breaks-off', label: 'Clear commercials', run: runComskipRemove };
     }
     return MENU_ITEMS[0];
   }
@@ -306,6 +313,9 @@
 
     var icon = document.createElement('span');
     icon.className = 'actionsheetMenuItemIcon listItemIcon listItemIcon-transparent material-icons ' + iconName;
+    if (DRAWN[iconName]) {
+      icon.innerHTML = DRAWN[iconName];
+    }
     icon.setAttribute('aria-hidden', 'true');
 
     var bodyText = document.createElement('div');
@@ -368,7 +378,7 @@
   var MENU_ITEMS = [
     {
       dataId: 'comskip-scan',
-      icon: 'content_cut',
+      icon: 'comskip-breaks',
       label: 'Scan for commercials',
       run: runComskipScan
     },
@@ -517,7 +527,7 @@
       ? (folder.count === 1 ? 'episode' : 'episodes')
       : (folder.count === 1 ? 'video' : 'videos');
     var label = folder.count === 1 ? 'Scan its one ' + noun + ' for commercials' : 'Scan all ' + folder.count + ' ' + noun + ' for commercials';
-    return [{ dataId: 'comskip-scan', icon: 'content_cut', label: label, run: runComskipScan }];
+    return [{ dataId: 'comskip-scan', icon: 'comskip-breaks', label: label, run: runComskipScan }];
   }
 
   function tryInject(scroller) {

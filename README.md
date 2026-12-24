@@ -481,7 +481,7 @@ What gets captioned:
 
 Captions are broadcast style: up to two lines of 42 characters, one sentence a caption, split
 at pauses. A two-hour movie takes about 11 minutes on 8 threads of an i5-13600K. The
-recording badges show a captions mark beside the scissors (writing, waiting, done, failed;
+recording badges show a captions mark beside the commercials badge (writing, waiting, done, failed;
 *Show the AI captions badge* in the badge settings).
 
 **Caption engine (optional).** *Caption engine address* points the plugin at a Whisper

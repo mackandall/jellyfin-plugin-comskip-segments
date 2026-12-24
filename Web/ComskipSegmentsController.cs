@@ -286,7 +286,7 @@ public sealed class ComskipSegmentsController : ControllerBase
     /// item with no stored record.
     /// </summary>
     /// <remarks>
-    /// <paramref name="keep"/> ("Remove commercials" in the apps, for a scan that shouldn't
+    /// <paramref name="keep"/> ("Clear commercials" in the apps, for a scan that shouldn't
     /// have happened): removes only the Commercial segments (intros, recaps and the like
     /// stay), deletes the .edl this plugin placed beside the video, and records the item as
     /// having no commercials, so automatic detection leaves it alone. A forced scan
@@ -315,7 +315,7 @@ public sealed class ComskipSegmentsController : ControllerBase
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Could not remove commercial segments for {ItemId}", itemId);
-                return Ok(new ClearResponse(false, $"Could not remove the commercials: {ex.Message}"));
+                return Ok(new ClearResponse(false, $"Could not clear the commercials: {ex.Message}"));
             }
 
             if (item.Path is not null && DetectionManager.SiblingEdlPath(item.Path) is { } edl && System.IO.File.Exists(edl) && _store.IsOwnedEdl(edl))
@@ -331,8 +331,8 @@ public sealed class ComskipSegmentsController : ControllerBase
             }
 
             _store.Save(itemId, new DetectionRecord(DetectionStatus.NoCommercials, Array.Empty<Jellyfin.Plugin.ComskipSegments.Comskip.CommercialBreak>(), DateTime.UtcNow, DetectionRecord.SourceCleared));
-            _logger.LogInformation("Removed commercials from {Path}; automatic detection will leave it alone", item.Path);
-            return Ok(new ClearResponse(true, "Commercials removed."));
+            _logger.LogInformation("Cleared commercials from {Path}; automatic detection will leave it alone", item.Path);
+            return Ok(new ClearResponse(true, "Commercials cleared."));
         }
 
         try

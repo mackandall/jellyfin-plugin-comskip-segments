@@ -25,7 +25,7 @@ public enum DetectionStatus
 /// <param name="Source">Where the breaks came from: <see cref="SourceComskip"/> (this
 /// plugin ran Comskip), <see cref="SourceEdl"/> (an .edl another program — SageTV,
 /// Channels DVR, Emby — left beside the video), <see cref="SourceEdited"/> or
-/// <see cref="SourceCut"/>; "cleared" after Remove commercials. Null on records written before this
+/// <see cref="SourceCut"/>; "cleared" after Clear commercials. Null on records written before this
 /// field existed, which were all Comskip runs.</param>
 /// <param name="RepeatSeconds">Seconds of breaks the repeat-ad check added to Comskip's.</param>
 /// <param name="RemovedSeconds">Seconds of Comskip's breaks it gave back to the show (learned from hand-edited episodes).</param>
@@ -55,7 +55,7 @@ public sealed record DetectionRecord(
     /// <summary>The commercials were cut out of the file (see <see cref="Editing.CommercialCutService"/>).</summary>
     public const string SourceCut = "cut";
 
-    /// <summary>Remove commercials: the marks were taken off by hand; automatic detection leaves it alone.</summary>
+    /// <summary>Clear commercials: the marks were taken off by hand; automatic detection leaves it alone.</summary>
     public const string SourceCleared = "cleared";
 }
 
