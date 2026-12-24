@@ -555,6 +555,13 @@ public class PluginConfiguration : BasePluginConfiguration
     /// </summary>
     public bool AiCaptionsSkipCommercials { get; set; }
 
+    /// <summary>
+    /// Broadcast captions inside a file that isn't a transport stream (an MKV or MP4): copied out
+    /// to a subtitle file beside it, since players show them only from a .ts. No Whisper: the
+    /// broadcast's own words, in about half a minute an episode.
+    /// </summary>
+    public bool AiCaptionsCopyBroadcast { get; set; } = true;
+
     /// <summary>Hold written captions while BroadcastHub writes live captions on this machine.</summary>
     public bool AiCaptionsWaitForLiveCaptions { get; set; } = true;
 

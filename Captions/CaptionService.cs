@@ -318,8 +318,78 @@ public sealed class CaptionService : IHostedService, IDisposable
     {
         lock (_lock)
         {
+            var path = _library.GetItemById(itemId)?.Path;
             return _records.TryGetValue(itemId, out var done) && done.Status != StatusFailed
-                && StillHolds(done, _library.GetItemById(itemId)?.Path);
+                && StillHolds(done, path)
+                && !(done.Status == StatusHasCaptions && done.Message.StartsWith(ClosedCaptionsReason, StringComparison.Ordinal) && WantsCopy(path));
+        }
+    }
+
+    private const string ClosedCaptionsReason = "Has closed captions in the video";
+
+    // Broadcast captions to copy out: in a file players don't read them from, with the setting on.
+    private bool WantsCopy(string? path) => Config.AiCaptionsCopyBroadcast && path is not null && !PlayersReadEmbedded(path);
+
+    /// <summary>Players (JDVR, VLC) show captions carried in the video only from a transport stream.</summary>
+    private static bool PlayersReadEmbedded(string path) =>
+        Path.GetExtension(path).ToLowerInvariant() is ".ts" or ".m2ts" or ".mts" or ".tp" or ".trp";
+
+    /// <summary>
+    /// Copies the broadcast captions in <paramref name="path"/>'s video to a subtitle file beside
+    /// it (ffmpeg's caption reader, cleaned of its fonts and placement). False when too few came out.
+    /// </summary>
+    private async Task<bool> CopyBroadcastAsync(string ffmpeg, Video item, string path, string? ours, string? name, CancellationToken ct)
+    {
+        SetStage("Copying broadcast captions", 0);
+        var length = Length(path);
+        var stem = Path.Combine(_tempFolder, item.Id.ToString("N"));
+        // ffmpeg's movie source takes a filter-graph string: a plain name, not the file's own.
+        var link = stem + "-cc" + Path.GetExtension(path).ToLowerInvariant();
+        var srt = stem + "-cc.srt";
+        try
+        {
+            File.Delete(link);
+            File.CreateSymbolicLink(link, path);
+            var seconds = Math.Max(1, (item.RunTimeTicks ?? 0) / 1e7);
+            var (code, tail) = await RunAsync(ffmpeg, new[] { "-nostdin", "-v", "error", "-nostats", "-progress", "pipe:1", "-y", "-f", "lavfi", "-i", "movie=" + link.Replace(":", "\\:", StringComparison.Ordinal) + "[out0+subcc]", "-map", "0:1", "-c:s", "srt", srt }, TimeSpan.FromMinutes(30), line =>
+            {
+                if (line.StartsWith("out_time_us=", StringComparison.Ordinal) && long.TryParse(line.AsSpan(12), out var us))
+                {
+                    SetStage("Copying broadcast captions", (int)Math.Clamp(us / 1e6 * 100 / seconds, 0, 99));
+                }
+            }, ct).ConfigureAwait(false);
+            var cues = code == 0 && File.Exists(srt) ? SrtFile.Plain(SrtFile.Parse(await File.ReadAllTextAsync(srt, ct).ConfigureAwait(false))) : new List<SrtCue>();
+            if (cues.Count < 10)
+            {
+                _logger.LogInformation("Broadcast captions in {Path} not copied: {Count} came out ({Why})", path, cues.Count, LastLine(tail));
+                return false;
+            }
+
+            var dest = Path.Combine(Path.GetDirectoryName(path)!, Path.GetFileNameWithoutExtension(path) + ".en.srt");
+            if (File.Exists(dest) && !string.Equals(dest, ours, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            await File.WriteAllTextAsync(dest + ".tmp", SrtFile.Format(cues), ct).ConfigureAwait(false);
+            File.Move(dest + ".tmp", dest, overwrite: true);
+            Record(item.Id, StatusHasCaptions, $"Broadcast captions copied to {Path.GetFileName(dest)} ({cues.Count} captions).", dest, "en", length, name);
+            _logger.LogInformation("Broadcast captions copied: {Dest} ({Count} captions)", dest, cues.Count);
+            Refresh(item);
+            return true;
+        }
+        finally
+        {
+            foreach (var f in new[] { link, srt })
+            {
+                try
+                {
+                    File.Delete(f);
+                }
+                catch (IOException)
+                {
+                }
+            }
         }
     }
 
@@ -501,6 +571,15 @@ public sealed class CaptionService : IHostedService, IDisposable
         if (why is null && !(cfg.AiCaptionsBesideLiveCaptions && await HasLiveAiCaptionsAsync(encoder.ProbePath, path, ct).ConfigureAwait(false)))
         {
             why = await HasClosedCaptionsAsync(encoder.EncoderPath, path, item.RunTimeTicks, ct).ConfigureAwait(false);
+            // In an MKV or MP4, players won't show them: copied out to a subtitle file instead.
+            if (why is not null && WantsCopy(path))
+            {
+                Directory.CreateDirectory(_tempFolder);
+                if (await CopyBroadcastAsync(encoder.EncoderPath, item, path, ours, name, ct).ConfigureAwait(false))
+                {
+                    return false;
+                }
+            }
         }
 
         if (why is not null)
@@ -768,7 +847,7 @@ public sealed class CaptionService : IHostedService, IDisposable
                 }, ct).ConfigureAwait(false);
                 if (cues > 0)
                 {
-                    return $"Has closed captions in the video ({cues} in 20 s at {TimeSpan.FromSeconds(at):h\\:mm\\:ss}).";
+                    return $"{ClosedCaptionsReason} ({cues} in 20 s at {TimeSpan.FromSeconds(at):h\\:mm\\:ss}).";
                 }
             }
         }

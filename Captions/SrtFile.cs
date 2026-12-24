@@ -40,6 +40,22 @@ public static partial class SrtFile
         return cues;
     }
 
+    [GeneratedRegex(@"<[^>]*>|\{\\an?\d+\}")]
+    private static partial Regex Markup();
+
+    /// <summary>
+    /// Captions as plain text: ffmpeg's broadcast-caption reader writes fonts, colours, a
+    /// placement code ({\an7}) and hard spaces (\h) for the caption's column; all gone, empty ones dropped.
+    /// </summary>
+    public static List<SrtCue> Plain(IEnumerable<SrtCue> cues) =>
+        cues.Select(c => c with
+            {
+                Text = string.Join('\n', Markup().Replace(c.Text, string.Empty).Replace("\\h", " ", StringComparison.Ordinal)
+                    .Split('\n').Select(l => Regex.Replace(l, " {2,}", " ").Trim()).Where(l => l.Length > 0)),
+            })
+            .Where(c => c.Text.Length > 0 && c.End > c.Start)
+            .ToList();
+
     public static string Format(IEnumerable<SrtCue> cues)
     {
         var sb = new StringBuilder();

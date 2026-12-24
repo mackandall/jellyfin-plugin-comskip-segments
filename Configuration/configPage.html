@@ -251,6 +251,12 @@
                     <div class="fieldDescription" style="margin-bottom:1em;">Like broadcast captions: when another voice starts, the caption begins with "- ", and two short lines from different speakers can share one caption. Voices are told apart, not named. The first time, it fetches a small voice model (26 MB); it adds a few seconds an episode on the processor.</div>
 
                     <label class="checkboxContainer">
+                        <input id="AiCaptionsCopyBroadcast" name="AiCaptionsCopyBroadcast" type="checkbox" is="emby-checkbox" />
+                        <span>Copy broadcast captions out of MKV and MP4 files</span>
+                    </label>
+                    <div class="fieldDescription" style="margin-bottom:1em;">Broadcast captions travel inside the video. Players show them from a .ts recording, but not from an MKV or MP4 (a converted or archived copy). When on, such a file's own captions are copied to a subtitle file beside it instead of being skipped: the broadcast's words, in about half a minute, with no Whisper.</div>
+
+                    <label class="checkboxContainer">
                         <input id="AiCaptionsSkipCommercials" name="AiCaptionsSkipCommercials" type="checkbox" is="emby-checkbox" />
                         <span>Leave commercials out of captions</span>
                     </label>
@@ -775,6 +781,7 @@
                 page.querySelector("#AiCaptionChannelBlockList").value = config.AiCaptionChannelBlockList || "";
                 page.querySelector("#AiCaptionSpeakers").checked = config.AiCaptionSpeakers !== false;
                 page.querySelector("#AiCaptionsSkipCommercials").checked = !!config.AiCaptionsSkipCommercials;
+                page.querySelector("#AiCaptionsCopyBroadcast").checked = config.AiCaptionsCopyBroadcast !== false;
                 page.querySelector("#AiCaptionsBesideLiveCaptions").checked = config.AiCaptionsBesideLiveCaptions !== false;
                 page.querySelector("#AiCaptionsWaitForLiveCaptions").checked = config.AiCaptionsWaitForLiveCaptions !== false;
                 page.querySelector("#AiCaptionEngineUrl").value = config.AiCaptionEngineUrl || "";
@@ -1319,6 +1326,7 @@
                         config.AiCaptionChannelBlockList = page.querySelector("#AiCaptionChannelBlockList").value;
                         config.AiCaptionSpeakers = page.querySelector("#AiCaptionSpeakers").checked;
                         config.AiCaptionsSkipCommercials = page.querySelector("#AiCaptionsSkipCommercials").checked;
+                        config.AiCaptionsCopyBroadcast = page.querySelector("#AiCaptionsCopyBroadcast").checked;
                         config.AiCaptionsBesideLiveCaptions = page.querySelector("#AiCaptionsBesideLiveCaptions").checked;
                         config.AiCaptionsWaitForLiveCaptions = page.querySelector("#AiCaptionsWaitForLiveCaptions").checked;
                         config.AiCaptionEngineUrl = page.querySelector("#AiCaptionEngineUrl").value.trim();

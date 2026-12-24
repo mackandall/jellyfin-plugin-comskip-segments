@@ -67,4 +67,14 @@ public class SrtFileTests
             dir.Delete(recursive: true);
         }
     }
+
+    [Fact]
+    public void PlainDropsBroadcastCaptionMarkup()
+    {
+        var cues = SrtFile.Parse("1\n00:00:22,789 --> 00:00:24,291\n<font face=\"Monospace\">{\\an7}If the height of\n\\h\\h\\ha single step</font>\n\n2\n00:27:57,175 --> 00:27:59,344\n<font face=\"Monospace\">{\\an7}\\h\\h<font color=\"#ffff00\">\\hand\nWARNER BROS.  TELEVISION</font></font>\n\n3\n00:28:00,000 --> 00:28:01,000\n<font face=\"Monospace\">{\\an7}\\h\\h</font>\n");
+        var plain = SrtFile.Plain(cues);
+        Assert.Equal(2, plain.Count);
+        Assert.Equal("If the height of\na single step", plain[0].Text);
+        Assert.Equal("and\nWARNER BROS. TELEVISION", plain[1].Text);
+    }
 }
