@@ -462,6 +462,16 @@
                         <input id="PerFileTimeoutMinutes" name="PerFileTimeoutMinutes" type="number" min="1" max="600" is="emby-input" />
                     </div>
 
+                    <div class="selectContainer">
+                        <label class="selectLabel" for="AnalysisHeight">Analysis height</label>
+                        <select is="emby-select" id="AnalysisHeight" name="AnalysisHeight" class="emby-select-withcolor emby-select">
+                            <option value="0">As recorded</option>
+                            <option value="720">720p copy</option>
+                            <option value="480">480p copy</option>
+                        </select>
+                        <div class="fieldDescription">With a copy, Comskip analyses a copy of each recording taller than 1080p or in HDR, scaled down to this height and tone mapped to SDR on the GPU set up in Jellyfin's <a is="emby-linkbutton" class="button-link" href="#/dashboard/playback/transcoding">transcoding settings</a>. Comskip decodes in software, so a UHD recording takes it several cores, and it reads HDR as flat and dim. Without hardware acceleration, or if a copy fails, the recording is analysed as it is. <span id="AnalysisHardware"></span></div>
+                    </div>
+
                     <div class="inputContainer">
                         <label class="inputLabel inputLabelUnfocused" for="PaddingSeconds">Break padding (seconds)</label>
                         <input id="PaddingSeconds" name="PaddingSeconds" type="number" step="0.1" is="emby-input" />
@@ -751,6 +761,13 @@
                 page.querySelector("#ScanPaths").value = config.ScanPaths || "";
                 page.querySelector("#MaxConcurrentJobs").value = config.MaxConcurrentJobs || 1;
                 page.querySelector("#PerFileTimeoutMinutes").value = config.PerFileTimeoutMinutes || 30;
+                page.querySelector("#AnalysisHeight").value = String(config.AnalysisHeight || 0);
+                ApiClient.getNamedConfiguration("encoding").then(function (enc) {
+                    var type = enc && enc.HardwareAccelerationType;
+                    page.querySelector("#AnalysisHardware").textContent = !type || type === "none"
+                        ? "Jellyfin has no hardware acceleration set up, so recordings are analysed as they are."
+                        : "Jellyfin's hardware acceleration: " + ({ vaapi: "VA-API", qsv: "Intel QuickSync (QSV)", nvenc: "NVIDIA NVENC", amf: "AMD AMF", videotoolbox: "VideoToolbox", rkmpp: "Rockchip MPP", v4l2m2m: "Video4Linux2" }[type] || type) + ".";
+                }, function () { });
                 page.querySelector("#PaddingSeconds").value = config.PaddingSeconds || 0;
                 page.querySelector("#AlignComskipClock").checked = config.AlignComskipClock !== false;
                 page.querySelector("#SnapBreakEdges").checked = config.SnapBreakEdges !== false;
@@ -1294,6 +1311,7 @@
                         config.ScanPaths = page.querySelector("#ScanPaths").value;
                         config.MaxConcurrentJobs = parseInt(page.querySelector("#MaxConcurrentJobs").value, 10) || 1;
                         config.PerFileTimeoutMinutes = parseInt(page.querySelector("#PerFileTimeoutMinutes").value, 10) || 30;
+                        config.AnalysisHeight = parseInt(page.querySelector("#AnalysisHeight").value, 10) || 0;
                         config.PaddingSeconds = parseFloat(page.querySelector("#PaddingSeconds").value) || 0;
                         config.AlignComskipClock = page.querySelector("#AlignComskipClock").checked;
                         config.SnapBreakEdges = page.querySelector("#SnapBreakEdges").checked;

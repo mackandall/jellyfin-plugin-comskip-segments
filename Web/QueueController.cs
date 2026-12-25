@@ -77,7 +77,7 @@ public sealed class QueueController : ControllerBase
 
         var running = snap.Running.Select(j =>
         {
-            var progress = j.Stage == "comskip" ? DetectionManager.Progress(j) : null;
+            var progress = j.Stage is "comskip" or "copy" ? DetectionManager.Progress(j) : null;
             double? left = null;
             if (progress is > 0.02 and < 1)
             {
